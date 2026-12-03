@@ -28,15 +28,17 @@ class Sessao:
 @pytest.fixture
 def falso(monkeypatch):
     """Troca sincronizar_entidade por uma função que registra início/fim e pode dormir ou falhar."""
-    reg = SimpleNamespace(inicios=[], fins=[], ciclos=[], dorme=0.0, erra=set(), trava=threading.Lock(), abertas=[])
+    reg = SimpleNamespace(eventos=[], inicios=[], fins=[], ciclos=[], dorme=0.0, erra=set(), trava=threading.Lock(), abertas=[])
 
     def fake(preset, nome, origem, sessao, estado, simular=False, completa=False, margem_s=120, ciclo=None):
         with reg.trava:
             reg.inicios.append(nome)
+            reg.eventos.append(('ini', nome))
             reg.ciclos.append(ciclo)
         time.sleep(reg.dorme)
         with reg.trava:
             reg.fins.append(nome)
+            reg.eventos.append(('fim', nome))
         return Resultado(nome, erro='falhou' if nome in reg.erra else None, simulado=simular)
 
     monkeypatch.setattr(agendador, 'sincronizar_entidade', fake)
@@ -45,11 +47,14 @@ def falso(monkeypatch):
 
 
 def test_respeita_dependencias(falso):
-    preset = preset_falso(a=[], b=['a'], c=['b'], d=['a'])
+    falso.dorme = 0.05
+    # nomes em ordem alfabética oposta à das dependências
+    preset = preset_falso(a=['b'], b=['z'], z=[], c=['z'])
     res = executar_ciclo(preset, None, falso.abrir, None)
-    assert falso.inicios.index('a') < falso.inicios.index('b') < falso.inicios.index('c')
-    assert falso.inicios.index('a') < falso.inicios.index('d')
-    assert sorted(r.entidade for r in res) == ['a', 'b', 'c', 'd']
+    ev = falso.eventos
+    for dep, nome in (('z', 'b'), ('b', 'a'), ('z', 'c')):
+        assert ev.index(('fim', dep)) < ev.index(('ini', nome))
+    assert sorted(r.entidade for r in res) == ['a', 'b', 'c', 'z']
     assert len(set(falso.ciclos)) == 1 and len(falso.ciclos[0]) == 14
 
 
@@ -152,3 +157,35 @@ def test_executor_reutilizado_entre_ciclos(tmp_path, falso):
         s.fechar()
     with pytest.raises(RuntimeError):
         s._executor.submit(lambda: 1)
+
+
+def test_erro_no_callback_escoa_e_nao_sobrepoe(tmp_path, falso):
+    falso.dorme = 0.2
+    s = Sincronizador(_perfil(tmp_path), raiz=tmp_path, preset=preset_falso(a=[], b=[], c=['a']), origem=None,
+                      abrir_sessao=falso.abrir)
+
+    def ruim(res):
+        raise KeyError('callback')
+
+    try:
+        with pytest.raises(KeyError):
+            s.ciclo(ao_terminar=ruim)
+        # tudo que estava rodando terminou antes de propagar; c não foi iniciada
+        assert sorted(falso.fins) == ['a', 'b']
+        assert 'c' not in falso.inicios
+        falso.eventos.clear()
+        assert len(s.ciclo()) == 3  # não recusado
+        assert falso.eventos.index(('fim', 'a')) < falso.eventos.index(('ini', 'c'))
+    finally:
+        s.fechar()
+
+
+def test_fechar_espera_ciclo_em_andamento(tmp_path, falso):
+    falso.dorme = 0.3
+    s = _sinc(tmp_path, falso)
+    t = threading.Thread(target=s.ciclo)
+    t.start()
+    time.sleep(0.1)
+    s.fechar()
+    assert falso.fins == ['a', 'b']
+    t.join()

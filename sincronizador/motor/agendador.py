@@ -81,14 +81,19 @@ def executar_ciclo(preset: Preset, origem: OrigemDbf, abrir_sessao: Callable[[],
     pendentes = set(ents)
     em_voo: dict = {}
 
+    falha_callback: list[BaseException] = []
+
     def concluir(res: Resultado) -> None:
         resultados[res.entidade] = res
-        if ao_terminar:
-            ao_terminar(res)
+        if ao_terminar and not falha_callback:
+            try:
+                ao_terminar(res)
+            except Exception as exc:  # o ciclo escoa o que já roda e só então propaga
+                falha_callback.append(exc)
 
     try:
-        while pendentes or em_voo:
-            for nome in sorted(pendentes):
+        while (pendentes and not falha_callback) or em_voo:
+            for nome in sorted(pendentes) if not falha_callback else ():
                 deps = ents[nome].depende_de
                 ruim = next((d for d in deps if d in resultados and resultados[d].erro), None)
                 if ruim is not None:
@@ -111,6 +116,8 @@ def executar_ciclo(preset: Preset, origem: OrigemDbf, abrir_sessao: Callable[[],
     finally:
         if proprio:
             pool.shutdown(wait=True)
+    if falha_callback:
+        raise falha_callback[0]
     return list(resultados.values())
 
 
@@ -184,5 +191,6 @@ class Sincronizador:
             self._trava.release()
 
     def fechar(self) -> None:
-        self._executor.shutdown(wait=True)
-        self.estado.close()
+        with self._trava:  # espera um ciclo em andamento terminar
+            self._executor.shutdown(wait=True)
+            self.estado.close()
