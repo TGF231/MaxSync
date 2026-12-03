@@ -6,10 +6,14 @@ nada é importado daquela pasta.
 
 A ordem do dict devolvido por `desejados` é a ordem em que o motor dá os IDs novos (maior+1). Ela segue
 a do migrador, para que num banco limpo os IDs sejam os mesmos: grupos por CODIGO, marcas por ID_MARCA,
-endereços pelo texto, fornecedores e clientes por CODIGO.
+endereços pelo texto, fornecedores e clientes por CODIGO, produtos por CODIGO e depois os suplentes na
+ordem em que `suplentes_e_similares` os cria.
 """
+import collections
+import json
 import unicodedata
 import uuid
+from pathlib import Path
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -34,6 +38,8 @@ _CAMPOS_CLIENTE = ['CODIGO', 'TIPOPESSOA', 'NOME', 'APELIDO', 'CPF', 'IDENTIDADE
 
 
 def campos_lidos(ent) -> list[str]:
+    if ent.nome == 'produtos':
+        return list(_CAMPOS_PRODUTO)
     if ent.nome == 'enderecos':
         return list(_CAMPOS_ENDERECO)
     if ent.nome == 'fornecedores':
@@ -353,6 +359,8 @@ def _clientes(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
 
 
 def desejados(ent, ctx, alterados: set[tuple]) -> dict[tuple, dict]:
+    if ent.nome == 'produtos':
+        return _produtos(ctx, alterados)
     if ent.nome == 'unidades':
         return _unidades(ctx, alterados)
     if ent.nome == 'enderecos':
@@ -364,4 +372,288 @@ def desejados(ent, ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     saida = desejados_padrao(ent, ctx, alterados, _CALCULADOS)
     if ent.nome in ('marcas', 'grupos'):  # ID_MARCA / CODIGO
         return dict(sorted(saida.items(), key=lambda item: item[0]))
+    return saida
+
+
+# ---------------------------------------------------------------- produtos, tributação e suplentes
+# Campos de ESTOQUE.DBF que `Carga.produtos`, `codigos_barras` e `suplentes_e_similares` usam. Ficam de fora
+# os que mudam com o movimento de estoque e só valem na inclusão (ESTOQUE, PCO_M_CUS, ULT_MOVIM): o
+# DT_UPGRADE carimbado por uma venda não deixa o produto alterado. PCO_M_CUS e ULT_MOVIM são lidos à parte,
+# só quando há produto novo (`_so_na_inclusao`).
+_SUPLENTES = ['CONTROLE1', 'CONTROLE2', 'CONTROLE3', 'CONTROLE4', 'CONTROLE5']  # 1º a 5º suplente do Autosys
+_CAMPOS_PRODUTO = ['CODIGO', 'PRODUTO', 'UNIDADE', 'GRUPO', 'MARCA', 'COD_MARCA', 'PCO_CUSTO', 'PCO_VENDA',
+                   'PCO_COMPRA', 'REAL_CUSTO', 'LUCRO', 'MARGEM_MIN', 'COMISSAO', 'MINIMO', 'REFERENCIA', 'APLICACAO',
+                   'APLICACAO2', 'OBS', 'COMPLEMENT', 'OBS_NFE1', 'OBS_NFE2', 'COD_NCM', 'PESO', 'INATIVO', 'FRACIONAR',
+                   'LOCALIZA', 'CODBARRA', 'NUM_FABRIC', 'NORIGINAL', *_SUPLENTES, 'TIPOITEM', 'ORIGEM', 'CST', 'ICMS',
+                   'ICMSPERCBC', 'FCP_ALIQ', 'IPI', 'CST_IPI', 'CSTIPIENT', 'CST_PIS', 'ALIQPIS', 'CSTCOFINS',
+                   'ALIQCOFINS', 'CSTPISENT', 'ALIQPISENT', 'CSTCOFINSE', 'ALICOFINSE', 'NAT_REC', 'CEST', 'BEN_FISCAL',
+                   'COD_ANP', 'ULT_FCOMP', 'DT_UPGRADE']
+_SO_NA_INCLUSAO = ['CODIGO', 'PCO_M_CUS', 'ULT_MOVIM']
+_TIPO_PRODUTO = json.loads((Path(__file__).parent / 'depara' / 'tipo_produto.json').read_text(encoding='utf-8'))
+
+
+def cod(v, n):
+    """Código numérico do DBF como texto com zeros (CST, NCM, CEST...)."""
+    return None if v is None else str(int(v)).zfill(n)
+
+
+def csosn(p: dict) -> str:
+    """Autosys não tem CSOSN: 500 para ICMS já retido por ST (CST 60), senão 102 (padrão do UpSystem)."""
+    return '500' if cod(p['CST'], 2) == '60' else '102'
+
+
+def tipo_produto(p: dict) -> str:
+    """TIPOITEM (tipo do item SPED) -> PRD_TIPO_PRODUTO; sem tipo = revenda (N)."""
+    return _TIPO_PRODUTO['tabela'].get(str(p['TIPOITEM'] or 0), _TIPO_PRODUTO['padrao'])
+
+
+def chave_codigo(v, parametros: dict) -> str:
+    v = str(v).strip()
+    return v.lstrip("'0") or v if parametros['barras_ignorar_zeros'] else v
+
+
+def codigos_barras(p: dict, ident: tuple, internos: dict, parametros: dict) -> tuple[list, list]:
+    """Separa os códigos do produto: (vão para TB_PROD_CODIGO_BARRAS [(campo, valor)], ficam fora [(campo, valor)]).
+    Fica fora o valor de `codigos_fora_das_barras` e o igual ao código interno de outro produto (`internos`:
+    código interno normalizado -> identidade), porque a busca do UpSystem acharia este produto no lugar daquele."""
+    fora_sempre = set(parametros.get('codigos_fora_das_barras', ()))
+    barras, fora, vistos = [], [], set()
+    for campo in parametros['campos_codigo_barras']:
+        v = p[campo]
+        if not v or v in vistos:
+            continue
+        vistos.add(v)
+        outro = internos.get(chave_codigo(v, parametros), ident)
+        if v in fora_sempre or (parametros['barras_nao_igual_codigo_interno'] and outro != ident):
+            fora.append((campo, v))
+        else:
+            barras.append((campo, v))
+    return barras, fora
+
+
+def referencia(p: dict, fora: list, parametros: dict) -> str | None:
+    """PRD_REFERENCIA: a referência do Autosys + os códigos que ficaram fora dos códigos de barras (sem repetir)."""
+    return parametros['separador_referencia'].join(
+        dict.fromkeys([p['REFERENCIA']] * bool(p['REFERENCIA']) + [v for _, v in fora])) or None
+
+
+def codigo_valido(v, parametros: dict) -> bool:
+    """Valor que identifica peça: 3+ dígitos e não é marcador."""
+    return bool(v) and v not in parametros['codigos_nao_similar'] and sum(ch.isdigit() for ch in v) >= 3
+
+
+def suplentes_e_similares(prods: list[dict], parametros: dict) -> tuple[list[dict], list[list[tuple]]]:
+    """`suplentes_e_similares` do migrador. No Autosys os suplentes ficam dentro do cadastro; no UpSystem cada
+    suplente é um produto, ligado como similar. Só os campos de suplente (CONTROLE1..5) criam ligação.
+
+    Devolve (cadastros novos, grupos de similares). Cada cadastro novo é a réplica do produto que cita o
+    suplente (o de menor CODIGO), com `IDENT` = ('S', código do suplente), REFERENCIA = esse código, sem
+    códigos de barras, `SUPLENTE_DE` = CODIGO de quem o cita e `CODIGO_UPSYSTEM` = o código do suplente quando
+    ele não é o CODIGO de outro produto (senão o código do produto será o ID). Os grupos são listas de
+    identidades — (CODIGO,) do produto do Autosys ou ('S', código) do suplente — na ordem do migrador
+    (produtos por CODIGO, depois os suplentes na ordem de criação)."""
+    cadastro = collections.defaultdict(set)  # código -> produtos que SÃO esse código
+    for p in prods:
+        for k in ('CODBARRA', 'REFERENCIA', 'NUM_FABRIC'):
+            v = p[k]
+            interno = k == 'CODBARRA' and v.lstrip("'0") == str(p['CODIGO'])  # código interno com zeros
+            if codigo_valido(v, parametros) and not interno:
+                cadastro[v].add(p['CODIGO'])
+    tem_cadastro = set(cadastro)
+    donos = collections.defaultdict(set)  # suplente -> quem o cita + quem é esse código (ordem do migrador)
+    for p in prods:
+        for v in (p[k] for k in _SUPLENTES):
+            if codigo_valido(v, parametros):
+                donos[v] |= {p['CODIGO']} | cadastro[v]
+    codigos_em_uso = {str(p['CODIGO']) for p in prods}
+    ident = {p['CODIGO']: (p['CODIGO'],) for p in prods}  # ordem -> identidade
+    novos, prox = [], max((p['CODIGO'] for p in prods), default=0) + 1
+    vazios = dict.fromkeys(parametros['campos_codigo_barras'], '')
+    for p in sorted(prods, key=lambda p: p['CODIGO']):
+        for v in dict.fromkeys(p[k] for k in _SUPLENTES):
+            if codigo_valido(v, parametros) and v not in tem_cadastro:
+                tem_cadastro.add(v)
+                novo = {**p, **vazios, 'REFERENCIA': v, 'SUPLENTE_DE': p['CODIGO'], 'IDENT': ('S', v)}
+                if v not in codigos_em_uso:  # código do produto = código do suplente, salvo se já é o de outro
+                    novo['CODIGO_UPSYSTEM'] = v
+                novos.append(novo)
+                donos[v].add(prox)  # `prox`: a posição do suplente na ordem do migrador (o CODIGO provisório)
+                ident[prox] = novo['IDENT']
+                prox += 1
+    pai: dict[int, int] = {}  # grupos = componentes ligados por código em comum
+
+    def raiz(x):
+        while pai.setdefault(x, x) != x:
+            pai[x] = pai[pai[x]]
+            x = pai[x]
+        return x
+
+    for d in donos.values():
+        d = sorted(d)
+        for o in d[1:]:
+            pai[raiz(o)] = raiz(d[0])
+    grupos = collections.defaultdict(list)
+    for x in pai:
+        grupos[raiz(x)].append(x)
+    return novos, [[ident[x] for x in sorted(g)] for g in grupos.values() if len(g) > 1]
+
+
+def produtos_e_suplentes(espelho: dict[tuple, dict], parametros: dict) -> tuple[list[dict], list[list[tuple]]]:
+    """Todos os produtos do espelho (identidade (CODIGO,)) mais os suplentes com cadastro próprio, e os grupos
+    de similares. É o que a tarefa das listas (códigos de barras, similares) recalcula a partir do espelho."""
+    return suplentes_e_similares(list(espelho.values()), parametros)
+
+
+def _inteiro(v, coluna: str, rot: str):
+    """Decimal em coluna inteira (PRD_ESTOQUE_MINIMO): só sem casas, como `Carga.ins` (senão perderia dado)."""
+    if v is None or v == v.to_integral_value():
+        return None if v is None else int(v)
+    raise ValueError(f'{rot}: {coluna} é inteiro e o valor {v} tem casas decimais')
+
+
+def _so_na_inclusao(ctx) -> dict[int, dict]:
+    """PCO_M_CUS e ULT_MOVIM de cada CODIGO, lidos do ESTOQUE.DBF só quando há produto novo (fora de
+    `campos_lidos`, mudam com o movimento de estoque). Código repetido: vale o último registro, como no motor."""
+    c = ctx.cache
+    if 'so_na_inclusao' not in c:
+        c['so_na_inclusao'] = {r['CODIGO']: r for r in ctx.origem.ler('ESTOQUE', campos=_SO_NA_INCLUSAO)}
+    return c['so_na_inclusao']
+
+
+def _observacao(ctx, obs: str):
+    """PRD_OBSERVACAO é BLOB: binário (sub_type 0) recebe bytes cp1252, como o migrador; texto recebe str."""
+    if 'obs_binaria' not in ctx.cache:
+        ctx.cache['obs_binaria'] = ctx.sessao.colunas('TB_PRODUTO').get('PRD_OBSERVACAO') == 'BLOB'
+    if not obs:
+        return None
+    return obs.encode('cp1252', errors='replace') if ctx.cache['obs_binaria'] else obs
+
+
+def _marcas_por_descricao(ctx) -> dict[str, int]:
+    """Descrição -> ID_MARCA de MARCAS.DBF (descrição repetida: o menor ID), como `marca_desc` do migrador."""
+    if 'marca_desc' not in ctx.cache:
+        marca_desc: dict[str, int] = {}
+        for (id_marca,), m in sorted(ctx.espelho('marcas').items()):
+            marca_desc.setdefault(m['DESCRICAO'], id_marca)
+        ctx.cache['marca_desc'] = marca_desc
+    return ctx.cache['marca_desc']
+
+
+def _marca(ctx, p: dict, rot: str, codigo_autosys: int | None, blocos: list) -> int | None:
+    """PRD_MARCA como em `Carga.produtos`: o texto MARCA achado em MARCAS.DBF pela descrição (texto que não
+    existe lá cria a marca, com `ctx.garantir`); senão `marca_por_produto` dos parâmetros; senão COD_MARCA.
+    Código sem cadastro de marca vai para a observação."""
+    par = ctx.parametros
+    marca_texto = None  # PMAR_ID
+    if p['MARCA']:
+        id_marca = _marcas_por_descricao(ctx).get(p['MARCA'])
+        if id_marca is not None:
+            marca_texto = ctx.id_conhecido('marcas', (id_marca,))
+        else:
+            antes = ctx.inseridos
+            marca_texto = ctx.garantir('marcas', ('T', p['MARCA']), 'TB_PROD_MARCA', ['PMAR_EMPRESA', 'PMAR_ID'],
+                                       {'PMAR_EMPRESA': par['empresa'], 'PMAR_DESCRICAO': p['MARCA']})
+            if ctx.inseridos > antes:
+                ctx.aviso(f"{rot}: marca '{p['MARCA']}' não existia em MARCAS.DBF; criada com id {marca_texto}")
+    por_produto = par['marca_por_produto'].get(str(codigo_autosys)) if codigo_autosys is not None else None
+    codigo = por_produto or (None if marca_texto else p['COD_MARCA'])
+    if not codigo:
+        return marca_texto
+    marca = ctx.id_conhecido('marcas', (codigo,))
+    if marca is None:  # ESTOQUE.DBF mais novo que MARCAS.DBF: o código fica só como texto na observação
+        blocos.append(('Marca no Autosys (código sem cadastro em MARCAS.DBF)', str(codigo)))
+        ctx.aviso(f'{rot}: marca {codigo} não existe em MARCAS.DBF; foi para a observação')
+    return marca
+
+
+def _linha_produto(ctx, p: dict, ident: tuple, codigo: str, internos: dict, novo: bool, rot: str) -> dict:
+    """Linhas de TB_PRODUTO, TB_PRODUTO_TRIBUTO e (produto novo) TB_PRODUTO_ESTOQUE, como `Carga.produtos`."""
+    par = ctx.parametros
+    empresa = par['empresa']
+    aplic = ' '.join(x for x in (p['APLICACAO'], p['APLICACAO2']) if x)
+    blocos = [(r, p[k]) for r, k in (('Aplicação', 'APLICACAO'), ('Aplicação 2', 'APLICACAO2'), ('Obs', 'OBS'),
+                                     ('Complemento', 'COMPLEMENT')) if p[k]]
+    if p.get('SUPLENTE_DE'):
+        blocos.append(('Suplente do produto (Autosys)', str(p['SUPLENTE_DE'])))
+    if p['COD_ANP'] and not p['COD_ANP'].isdigit():
+        blocos.append(('Código ANP (Autosys)', p['COD_ANP']))
+        ctx.aviso(f"{rot}: código ANP '{p['COD_ANP']}' não é numérico; guardado na observação")
+    marca = _marca(ctx, p, rot, None if 'SUPLENTE_DE' in p else p['CODIGO'], blocos)
+    fornecedor = ctx.id_conhecido('fornecedores', (p['ULT_FCOMP'],)) if p['ULT_FCOMP'] else None
+    if p['ULT_FCOMP'] and fornecedor is None:
+        blocos.append(('Último fornecedor no Autosys (código sem cadastro em FORNECED.DBF)', str(p['ULT_FCOMP'])))
+        ctx.aviso(f"{rot}: fornecedor {p['ULT_FCOMP']} não existe em FORNECED.DBF; foi para a observação")
+    _, fora = codigos_barras(p, ident, internos, par)  # o que fica fora vai para a referência
+    obs = '\n'.join(f'{r}: {v}' for r, v in blocos)
+    comissao = num(p['COMISSAO'])
+    un = p['UNIDADE'].upper() or None
+    produto = dict(
+        PRD_EMPRESA=empresa, PRD_CODIGO=codigo, PRD_STATUS='I' if p['INATIVO'] else 'A', PRD_DESCRICAO=p['PRODUTO'],
+        PRD_GRUPO=ctx.id_conhecido('grupos', (p['GRUPO'],)), PRD_MARCA=marca, PRD_UN_COMPRA=un, PRD_UN_VENDA=un,
+        PRD_PRECO_CUSTO=num(p['PCO_CUSTO']), PRD_LUCRO=num(p['LUCRO']), PRD_PRECO_VENDA=num(p['PCO_VENDA']),
+        PRD_PRECO_COMPRA=num(p['PCO_COMPRA']), PRD_CUSTO_AQUISICAO=num(p['REAL_CUSTO']),
+        PRD_PRECO_MINIMO_PERC=num(p['MARGEM_MIN']), PRD_NCM=cod(p['COD_NCM'], 8) if p['COD_NCM'] else None,
+        PRD_PESO_LIQUIDO=num(p['PESO']), PRD_PESO_BRUTO=num(p['PESO']),
+        PRD_CONTROLA_ESTOQUE='S', PRD_TIPO_PRODUTO=tipo_produto(p),
+        PRD_ESTOQUE_MINIMO=_inteiro(num(p['MINIMO']), 'PRD_ESTOQUE_MINIMO', rot),
+        PRD_COMISSAO_PERC=comissao, PRD_CALCULA_COMISSAO='S' if comissao else 'N',
+        PRD_APLICA_DESCONTO='S', PRD_EXPORTAR='S', PRD_SISTEMA='S', PRD_MOEDA=1,
+        PRD_ALTERAR_PRECO='S', PRD_APLICAR_TX_SERVICO='S',  # como o UpSystem cadastra um produto novo
+        PRD_DT_CADASTRO=_hoje(), PRD_REFERENCIA=referencia(p, fora, par), PRD_OBSERVACAO=_observacao(ctx, obs),
+        PRD_OBS_RESUMIDA=aplic[:200] or None,
+        PRD_INFADPROD=' '.join(x for x in (p['OBS_NFE1'], p['OBS_NFE2']) if x)[:500] or None,
+        PRD_FRACIONADO=p['FRACIONAR'] or None, PRD_FORNECEDOR=fornecedor)
+    tributo = dict(
+        PRDT_EMPRESA=empresa,
+        PRDT_TIPO_PRODUTO=cod(p['TIPOITEM'], 2) if p['TIPOITEM'] is not None else '00',
+        PRDT_ICMS_ORIGEM=None if p['ORIGEM'] is None else str(p['ORIGEM']),
+        PRDT_ICMS_CST=cod(p['CST'], 2), PRDT_ICMS_CSOSN=csosn(p),
+        PRDT_ICMS_MOD_BC=3, PRDT_ICMS_ST_MOD_BC=4, PRDT_IPI_ENQ='999',  # padrões do UpSystem em produto novo
+        PRDT_ICMS_ALIQ=num(p['ICMS']), PRDT_ICMS_RED_BC=num(p['ICMSPERCBC']), PRDT_FCP_ALIQ=num(p['FCP_ALIQ']),
+        PRDT_IPI_ALIQ=num(p['IPI']), PRDT_IPI_CST=cod(p['CST_IPI'], 2), PRDT_IPI_CST_ENT=cod(p['CSTIPIENT'], 2),
+        PRDT_PIS_CST_SAI=cod(p['CST_PIS'], 2), PRDT_PIS_ALIQ_SAI=num(p['ALIQPIS']),
+        PRDT_CONFINS_CST_SAI=cod(p['CSTCOFINS'], 2), PRDT_CONFINS_ALIQ_SAI=num(p['ALIQCOFINS']),
+        PRDT_PIS_CST_ENT=cod(p['CSTPISENT'], 2), PRDT_PIS_ALIQ_ENT=num(p['ALIQPISENT']),
+        PRDT_CONFINS_CST_ENT=cod(p['CSTCOFINSE'], 2), PRDT_CONFINS_ALIQ_ENT=num(p['ALICOFINSE']),
+        PRDT_PIS_NAT=p['NAT_REC'] or None, PRDT_CONFINS_NAT=p['NAT_REC'] or None,
+        PRDT_CEST=cod(p['CEST'], 7) if p['CEST'] else None, PRDT_COD_BENEF=p['BEN_FISCAL'] or None)
+    linhas = {'TB_PRODUTO': produto, 'TB_PRODUTO_TRIBUTO': tributo}
+    if novo:  # o que muda com o movimento de estoque só vale na inclusão; saldo 0, sem movimento
+        estoque = _so_na_inclusao(ctx).get(p['SUPLENTE_DE'] if 'SUPLENTE_DE' in p else p['CODIGO'], {})
+        produto['PRD_DT_ULTIMO_LANCAMENTO'] = estoque.get('ULT_MOVIM')
+        linhas['TB_PRODUTO_ESTOQUE'] = dict(PRDE_EMPRESA=empresa, PRDE_LOCAL=par['local'], PRDE_VARIACAO=0,
+                                            PRDE_ESTOQUE=0, PRDE_ESTOQUE_NF=0,
+                                            PRDE_CUSTO_MEDIO=num(estoque.get('PCO_M_CUS')))
+    return linhas
+
+
+def _produtos(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
+    """`Carga.produtos` (até TB_PRODUTO_ESTOQUE, sem movimento de estoque) dos produtos alterados, em ordem de
+    CODIGO, e depois os suplentes com cadastro próprio, na ordem do migrador.
+
+    Os suplentes são recalculados sobre todos os produtos do espelho (o de antes do ciclo mais o lido agora):
+    entra o suplente cujo produto que o cita mudou e o que ainda não tem cadastro no UpSystem. Os IDs são
+    dados aqui, na mesma ordem que o motor usaria (sugeridos livres primeiro, depois maior+1), porque o
+    suplente cujo código já é o código de outro produto fica com o ID como código."""
+    par = ctx.parametros
+    espelho = ctx.espelho('produtos')
+    novos, _ = produtos_e_suplentes(espelho, par)
+    autosys = sorted(k for k in espelho if k in alterados)
+    suplentes = [n for n in novos
+                 if (n['SUPLENTE_DE'],) in alterados or ctx.id_conhecido('produtos', n['IDENT']) is None]
+    ids = ctx.ids_em_ordem('produtos', autosys + [n['IDENT'] for n in suplentes], 'TB_PRODUTO', 'PRD_ID')
+
+    def codigo_suplente(n):
+        return n.get('CODIGO_UPSYSTEM') or str(ids.get(n['IDENT']) or ctx.id_conhecido('produtos', n['IDENT']))
+    internos = {chave_codigo(str(c), par): (c,) for (c,) in espelho}  # código interno -> identidade
+    internos.update({chave_codigo(codigo_suplente(n), par): n['IDENT'] for n in novos})
+
+    saida: dict[tuple, dict] = {}
+    for k in autosys:
+        saida[k] = _linha_produto(ctx, espelho[k], k, str(k[0]), internos,
+                                  ctx.id_conhecido('produtos', k) is None, f'produto {k[0]}')
+    for n in suplentes:
+        saida[n['IDENT']] = _linha_produto(ctx, n, n['IDENT'], codigo_suplente(n), internos,
+                                           ctx.id_conhecido('produtos', n['IDENT']) is None,
+                                           f"suplente {n['IDENT'][1]} do produto {n['SUPLENTE_DE']}")
     return saida

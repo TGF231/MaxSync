@@ -2,6 +2,17 @@
 from .destino import Sessao
 from .estado import Estado, Lote
 from .origem.dbf import OrigemDbf
+from .valores import canonico
+
+# Acima deste número de identidades num ciclo, cada tabela do destino é lida uma vez só e consultada em
+# memória (em vez de uma leitura por identidade); o resultado é o mesmo.
+LIMITE_EM_BLOCO = 500
+
+
+def sugerido_da_chave(chave: tuple) -> int | None:
+    """ID sugerido de uma identidade: o seu valor quando ela é um único inteiro."""
+    v = chave[0] if len(chave) == 1 else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 class Contexto:
@@ -24,6 +35,9 @@ class Contexto:
         self._reservados: dict[tuple[str, str], set[int]] = {}  # (tabela, coluna) -> ids dados
         self._ids_estado: dict[str, dict[tuple, int]] = {}  # o estado não muda durante o ciclo
         self._usados_estado: dict[str, set[int]] = {}
+        self._ocupados: dict[tuple[str, str], set] = {}  # (tabela, coluna) -> IDs do destino, lidos em bloco
+        self.inseridos = 0  # linhas e campos gravados por `garantir` (somados ao resultado do ciclo)
+        self.campos = 0
 
     def registros(self, ent_nome: str) -> dict[tuple, dict]:
         """Registros lidos neste ciclo (só os da entidade em sincronização)."""
@@ -71,6 +85,41 @@ class Contexto:
         usados = [maior, *self._reservados.get((tabela, coluna), ()), *self._usados(tipo)]
         return self._dar(tipo, chave, max(usados) + 1, tabela, coluna)
 
+    def ids_em_ordem(self, tipo: str, chaves, tabela: str, coluna: str, sugerir: bool = True) -> dict[tuple, int]:
+        """ID de cada identidade, na ordem dada. Com `sugerir`, primeiro reserva todo sugerido livre e só
+        depois dá maior+1 aos demais, para que código = ID não dependa da ordem dos registros; sem ele, todo
+        ID novo é maior+1, na ordem. Muitas identidades: os IDs ocupados no destino são lidos de uma vez."""
+        chaves = list(chaves)
+        if sugerir and len(chaves) > LIMITE_EM_BLOCO:
+            self._ler_ocupados(tabela, coluna)
+        if sugerir:
+            for chave in chaves:
+                s = sugerido_da_chave(chave)
+                if s is not None:
+                    self.reservar_sugerido(tipo, chave, s, tabela, coluna)
+        return {chave: self.id(tipo, chave, sugerido_da_chave(chave) if sugerir else None, tabela, coluna)
+                for chave in chaves}
+
+    def garantir(self, tipo: str, chave: tuple, tabela: str, chave_destino: list[str], linha: dict) -> int:
+        """Registro auxiliar (ex.: a marca que só existe como texto no produto): devolve o ID da identidade
+        se já for conhecido (estado ou este ciclo); senão dá maior+1, inclui `linha` com o ID na última
+        coluna de `chave_destino`, registra no histórico e conta como inclusão do ciclo."""
+        existente = self._ja_ligado(tipo, chave)
+        if existente is not None:
+            return existente
+        col_id = chave_destino[-1]
+        novo = self.id(tipo, chave, None, tabela, col_id)
+        gravar = {**linha, col_id: novo}
+        faltam = [c for c in chave_destino if c not in gravar]
+        if faltam:
+            raise ValueError(f'Registro auxiliar {tipo} {chave} sem a coluna da chave {", ".join(faltam)}.')
+        self.sessao.inserir(tabela, gravar)
+        for campo, valor in gravar.items():
+            self._lote.alteracao(tabela, chave, campo, None, valor)
+        self.inseridos += 1
+        self.campos += len(gravar)
+        return novo
+
     def reservar_sugerido(self, tipo: str, chave: tuple, sugerido: int, tabela: str = '',
                           coluna: str = '') -> int | None:
         """Dá o sugerido à identidade só se estiver livre; nunca cai em maior+1.
@@ -105,9 +154,17 @@ class Contexto:
         self._lote.ligar_id(tipo, chave, novo)
         return novo
 
+    def _ler_ocupados(self, tabela: str, coluna: str) -> None:
+        if tabela and coluna and (tabela, coluna) not in self._ocupados:
+            self._ocupados[(tabela, coluna)] = {canonico(k[0]) for k in self.sessao.ler(tabela, [coluna], [coluna])}
+
     def _livre(self, tabela: str, coluna: str, valor: int) -> bool:
         if not (tabela and coluna):
             return True
+        ocupados = self._ocupados.get((tabela, coluna))
+        if ocupados is not None:
+            # lidos antes das inclusões do ciclo; o que o ciclo deu está em `_reservados`
+            return canonico(valor) not in ocupados
         return not self.sessao.ler(tabela, [coluna], [coluna], {coluna: valor})
 
     def aviso(self, texto: str) -> None:

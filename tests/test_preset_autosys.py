@@ -5,8 +5,10 @@ aberto só para leitura (`ler` e `fechar`).
 """
 import os
 import shutil
+import time
 from collections import Counter
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -328,3 +330,166 @@ def test_cliente_cadastrado_a_mao_nao_duplica(banco_proprio, tmp_path):
     assert p['PES_RSOCIAL_NOME'] == 'FORNECEDOR DIGITADO' and p['PES_ENDERECO'] == f['ENDERECO']
     # 3 do banco limpo + 2 à mão + fornecedores e clientes novos (menos os ligados às pessoas à mão)
     assert len(pessoas) == 3 + 2 + (405 - 1) + (1382 - 50 - 1)
+
+
+# ---------------------------------------------------------------- produtos, tributação e suplentes
+TODAS = PESSOAS + ('produtos',)
+ESTOQUE_30_11 = PASTA_DBF.parent / 'ESTOQUE.DBF'  # 30/11 10:40, só leitura (copiado, nunca alterado)
+TABELAS_PRODUTO = {'TB_PRODUTO': ['PRD_EMPRESA', 'PRD_ID'], 'TB_PRODUTO_TRIBUTO': ['PRDT_EMPRESA', 'PRDT_PRODUTO']}
+# não podem ser iguais ao alvo: a data de cadastro é "hoje" (HOJE do migrador) e PRD_ULTIMA_ALTERACAO é o
+# instante da gravação (padrão current_timestamp do UpSystem)
+PRODUTO_SEMPRE_DIFERENTES = {'TB_PRODUTO': {'PRD_DT_CADASTRO', 'PRD_ULTIMA_ALTERACAO'}, 'TB_PRODUTO_TRIBUTO': set()}
+
+
+def _produtos(sessao) -> dict[str, dict]:
+    saida = {t: {k[-1]: l for k, l in sessao.ler(t, chave).items()} for t, chave in TABELAS_PRODUTO.items()}
+    saida['grupos'] = {k[-1]: l['PGRU_DESCRICAO'] for k, l in
+                       sessao.ler('TB_PROD_GRUPO', ['PGRU_EMPRESA', 'PGRU_ID'], ['PGRU_DESCRICAO']).items()}
+    saida['marcas'] = {k[-1]: l['PMAR_DESCRICAO'] for k, l in
+                       sessao.ler('TB_PROD_MARCA', ['PMAR_EMPRESA', 'PMAR_ID'], ['PMAR_DESCRICAO']).items()}
+    saida['estoque'] = sessao.ler('TB_PRODUTO_ESTOQUE', ['PRDE_EMPRESA', 'PRDE_LOCAL', 'PRDE_VARIACAO', 'PRDE_PRODUTO'])
+    return saida
+
+
+def _ler_produtos_alvo() -> dict[str, dict]:
+    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir()
+    try:
+        return _produtos(sessao)
+    finally:
+        sessao.fechar()
+
+
+@pytest.fixture(scope='module')
+def carga_produtos(banco_produtos, tmp_path_factory):
+    """Todas as entidades no banco limpo: o primeiro ciclo (cronometrado), um normal e um completo."""
+    preset = _preset(TODAS)
+    estado = Estado(tmp_path_factory.mktemp('produtos') / 'estado.sqlite')
+    upsystem = UpSystem(**banco_produtos)
+    origem = OrigemDbf(PASTA_DBF)
+    try:
+        inicio = time.perf_counter()
+        ciclos = [executar_ciclo(preset, origem, upsystem.abrir, estado)]
+        duracao = time.perf_counter() - inicio
+        ciclos += [executar_ciclo(preset, origem, upsystem.abrir, estado),
+                   executar_ciclo(preset, origem, upsystem.abrir, estado, completa=True)]
+        sessao = upsystem.abrir()
+        try:
+            banco = _produtos(sessao)
+        finally:
+            sessao.fechar()
+        print(f'\nprimeiro ciclo (banco limpo, todas as entidades): {duracao:.1f} s')
+        yield [{r.entidade: r for r in c} for c in ciclos], banco, estado.ids('produtos'), duracao
+    finally:
+        estado.close()
+
+
+def test_produtos_iguais_ao_migrador(carga_produtos):
+    ciclos, banco, ids, _ = carga_produtos
+    primeiro = ciclos[0]
+    assert {n: r.erro for n, r in primeiro.items()} == dict.fromkeys(TODAS)
+    alvo = _ler_produtos_alvo()
+
+    suplentes = {k: i for k, i in ids.items() if k[0] == 'S'}
+    assert len(ids) == 18234 and len(suplentes) == 1764
+    assert len(banco['TB_PRODUTO']) == len(banco['TB_PRODUTO_TRIBUTO']) == len(banco['estoque']) == 18234
+    assert all(ids[(i,)] == i for i in (k[0] for k in ids if k[0] != 'S'))  # PRD_ID = código do Autosys
+    assert sum(banco['TB_PRODUTO'][i]['PRD_CODIGO'] == str(i) for i in suplentes.values()) == 42
+    assert sum(l['PRD_PRECO_VENDA'] or 0 for l in banco['TB_PRODUTO'].values()) == Decimal('7390059.721')
+    assert sum(l['PRD_PRECO_CUSTO'] or 0 for l in banco['TB_PRODUTO'].values()) == Decimal('4479687.5447')
+    # a marca que só existe como texto no ESTOQUE.DBF (produto 5522) é criada pelo produto, como no migrador
+    assert banco['marcas'][782] == alvo['marcas'][782] == 'CIAMEDE'
+    assert "produto 5522: marca 'CIAMEDE' não existia em MARCAS.DBF; criada com id 782" in primeiro['produtos'].avisos
+    # estoque só na inclusão, com saldo 0 (o saldo inicial é outra tarefa)
+    assert {(l['PRDE_ESTOQUE'], l['PRDE_ESTOQUE_NF']) for l in banco['estoque'].values()} == {(0, 0)}
+
+    for tabela in TABELAS_PRODUTO:
+        assert set(banco[tabela]) == set(alvo[tabela]), tabela
+    diferencas = []
+    for tabela in TABELAS_PRODUTO:
+        for pid, esperado in alvo[tabela].items():
+            obtido = banco[tabela][pid]
+            for c, v in esperado.items():
+                if c in PRODUTO_SEMPRE_DIFERENTES[tabela]:
+                    continue
+                w = obtido[c]
+                if c == 'PRD_GRUPO':  # IDs de grupo 2 abaixo do alvo (código '001' repetido): pela descrição
+                    v, w = alvo['grupos'].get(v), banco['grupos'].get(w)
+                if w != v:
+                    diferencas.append((tabela, pid, c, w, v))
+    assert diferencas == []
+
+
+def test_produtos_segunda_vez_nao_grava(carga_produtos):
+    ciclos, _, _, _ = carga_produtos
+    for ciclo in ciclos[1:]:
+        assert {n: (r.erro, r.inseridos, r.atualizados, r.excluidos) for n, r in ciclo.items()} == \
+            dict.fromkeys(TODAS, (None, 0, 0, 0))
+    assert ciclos[2]['produtos'].lidos == 16470  # o ciclo completo relê e compara, sem gravar
+
+
+def _venda(pasta: Path) -> dict[int, Decimal]:
+    return {r['CODIGO']: r['PCO_VENDA'] for r in OrigemDbf(pasta).ler('ESTOQUE', campos=['CODIGO', 'PCO_VENDA'])}
+
+
+@pytest.mark.parametrize('regra_preco', ['origem_prevalece', 'so_inclusao'])
+def test_preco_alterado_grava_so_o_preco(regra_preco, banco_proprio, tmp_path):
+    """ESTOQUE.DBF de 30/11 e depois o de 03/12. Entre os dois, o produto 15018 mudou de preço (35 → 40), de
+    COD_MARCA (125 → 181) e de campos que o produto não lê (DATA_REAJ, DTESTOQUE, hashes). A marca vem do texto
+    MARCA ('REI', igual nos dois), que prevalece sobre COD_MARCA, então PRD_MARCA não muda. Com a regra padrão
+    o segundo ciclo grava só PRD_PRECO_VENDA no 15018, e o preço só nos produtos cujo PCO_VENDA mudou; com o
+    perfil marcando PRD_PRECO_VENDA como so_inclusao, o preço antigo fica e o 15018 não é gravado."""
+    pasta = tmp_path / 'dbf'
+    shutil.copytree(PASTA_DBF, pasta)  # cópias: as pastas de origem nunca são tocadas
+    shutil.copyfile(ESTOQUE_30_11, pasta / 'ESTOQUE.DBF')
+    antes, depois = _venda(pasta), _venda(PASTA_DBF)
+    assert (antes[15018], depois[15018]) == (Decimal('35.000'), Decimal('40.000'))
+    mudaram = {c for c in antes if c in depois and antes[c] != depois[c]}
+
+    ajustes = {'entidades': {'produtos': {'campos': {'TB_PRODUTO.PRD_PRECO_VENDA': {'regra': regra_preco}}}}}
+    preset = carregar_preset(PRESET, ajustes)
+    preset = replace(preset, entidades={n: preset.entidades[n] for n in APOIO + ('fornecedores', 'produtos')})
+    estado = Estado(tmp_path / 'estado.sqlite')
+    upsystem = UpSystem(**banco_proprio)
+    origem = OrigemDbf(pasta)
+    try:
+        primeiro = executar_ciclo(preset, origem, upsystem.abrir, estado)
+        assert all(r.erro is None for r in primeiro)
+        vistos = len(estado.historico(limite=10 ** 7))
+        ids_antes = estado.ids('produtos')
+        shutil.copyfile(PASTA_DBF / 'ESTOQUE.DBF', pasta / 'ESTOQUE.DBF')
+        segundo = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado)}
+        historico = estado.historico(limite=10 ** 7)[:-vistos or None]
+        ids = estado.ids('produtos')
+    finally:
+        estado.close()
+    assert {n: r.erro for n, r in segundo.items()} == dict.fromkeys(segundo)
+    sessao = upsystem.abrir()
+    try:
+        produto = sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_PRECO_VENDA'], {'PRD_ID': ids[(15018,)]})
+    finally:
+        sessao.fechar()
+
+    atualizados: dict[tuple, set] = {}  # identidade do primeiro ciclo -> (tabela, campo) gravados no segundo
+    for h in historico:
+        if h['chave'] in ids_antes:
+            atualizados.setdefault(h['chave'], set()).add((h['tabela'], h['campo']))
+    preco_gravado = {k for k, cs in atualizados.items() if ('TB_PRODUTO', 'PRD_PRECO_VENDA') in cs and k[0] != 'S'}
+    campos_15018 = atualizados.get((15018,), set())
+    # suplente com cadastro próprio é réplica de quem o cita: o preço só muda junto com o dele
+    regras = preset.regras
+    registros = list(OrigemDbf(PASTA_DBF).ler('ESTOQUE', campos=regras.campos_lidos(preset.entidades['produtos'])))
+    suplente_de = {n['IDENT']: n['SUPLENTE_DE'] for n in regras.suplentes_e_similares(registros, preset.parametros)[0]}
+    precos_suplentes = {k for k, cs in atualizados.items() if k[0] == 'S' and ('TB_PRODUTO', 'PRD_PRECO_VENDA') in cs}
+    assert {suplente_de[k] for k in precos_suplentes} <= mudaram
+    print(f'\n{regra_preco}: campos gravados no segundo ciclo em produtos que já existiam:',
+          dict(Counter(c for cs in atualizados.values() for c in cs).most_common()),
+          f'({len(preco_gravado)} produtos e {len(precos_suplentes)} suplentes com preço gravado)')
+    venda_15018 = next(iter(produto.values()))['PRD_PRECO_VENDA']
+    if regra_preco == 'origem_prevalece':
+        assert preco_gravado == {(c,) for c in mudaram}
+        assert campos_15018 == {('TB_PRODUTO', 'PRD_PRECO_VENDA')}
+        assert venda_15018 == Decimal('40')
+    else:
+        assert preco_gravado == set()
+        assert campos_15018 == set()
+        assert venda_15018 == Decimal('35')

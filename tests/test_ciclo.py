@@ -375,8 +375,7 @@ CAMPOS_PESSOAS = [('CODIGO', 'N', 6), ('NOME', 'C', 30), ('OBS', 'C', 30), ('LIG
 CHAVES_PESSOAS = {'TB_P': ['P_ID'], 'TB_C': ['C_EMP', 'C_P']}
 
 
-@pytest.fixture
-def pessoas(tmp_path):
+def _criar_pessoas(tmp_path):
     pasta = tmp_path / 'preset'
     pasta.mkdir()
     (pasta / 'preset.json').write_text('{"nome": "pessoas"}', encoding='utf-8')
@@ -413,6 +412,11 @@ def pessoas(tmp_path):
     a = Amb()
     yield a
     a.estado.close()
+
+
+@pytest.fixture
+def pessoas(tmp_path):
+    yield from _criar_pessoas(tmp_path)
 
 
 def test_varias_tabelas_mapeamento():
@@ -511,3 +515,111 @@ def test_varias_tabelas_sem_desejados_nao_implementada(pessoas, monkeypatch):
     pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA'}])
     with pytest.raises(NotImplementedError):
         pessoas.ciclo()
+
+
+# ---------------------------------------------------------------- registro auxiliar (ctx.garantir)
+def test_garantir_inclui_uma_vez_e_devolve_o_id(tmp_path):
+    from sincronizador.motor.contexto import Contexto
+    estado = Estado(tmp_path / 'estado.db')
+    chave = ['PMAR_EMPRESA', 'PMAR_ID']
+    sessao = SessaoMemoria(tabelas={'TB_PROD_MARCA': [{'PMAR_EMPRESA': 1, 'PMAR_ID': 781, 'PMAR_DESCRICAO': 'X'}]},
+                           chaves={'TB_PROD_MARCA': chave})
+    try:
+        lote = estado.novo_lote('produtos')
+        ctx = Contexto(None, sessao, {}, estado, lote, 'produtos', {}, {})
+        linha = {'PMAR_EMPRESA': 1, 'PMAR_DESCRICAO': 'CIAMEDE'}
+        assert ctx.garantir('marcas', ('T', 'CIAMEDE'), 'TB_PROD_MARCA', chave, linha) == 782
+        # a mesma identidade no mesmo ciclo: o mesmo ID, sem incluir de novo
+        assert ctx.garantir('marcas', ('T', 'CIAMEDE'), 'TB_PROD_MARCA', chave, linha) == 782
+        assert sessao.comandos == [('inserir', 'TB_PROD_MARCA',
+                                    {'PMAR_EMPRESA': 1, 'PMAR_DESCRICAO': 'CIAMEDE', 'PMAR_ID': 782})]
+        assert (ctx.inseridos, ctx.campos) == (1, 3)
+        assert linha == {'PMAR_EMPRESA': 1, 'PMAR_DESCRICAO': 'CIAMEDE'}  # a linha do chamador não muda
+        estado.aplicar(lote)
+        assert estado.ids('marcas') == {('T', 'CIAMEDE'): 782}
+        assert {(h['tabela'], h['chave'], h['campo'], h['antes'], h['depois']) for h in estado.historico()} == {
+            ('TB_PROD_MARCA', ('T', 'CIAMEDE'), 'PMAR_EMPRESA', None, 1),
+            ('TB_PROD_MARCA', ('T', 'CIAMEDE'), 'PMAR_DESCRICAO', None, 'CIAMEDE'),
+            ('TB_PROD_MARCA', ('T', 'CIAMEDE'), 'PMAR_ID', None, 782)}
+
+        # ciclo seguinte: o ID vem do estado, nada é incluído
+        sessao.comandos.clear()
+        ctx = Contexto(None, sessao, {}, estado, estado.novo_lote('produtos'), 'produtos', {}, {})
+        assert ctx.garantir('marcas', ('T', 'CIAMEDE'), 'TB_PROD_MARCA', chave, linha) == 782
+        assert sessao.comandos == [] and ctx.inseridos == 0
+    finally:
+        estado.close()
+
+
+def test_garantir_conta_no_resultado_do_ciclo(amb, monkeypatch):
+    def desejados(ent, ctx, alterados):
+        ctx.garantir('aux', ('T', 'NOVA'), 'TB_AUX', ['AUX_ID'], {'AUX_NOME': 'NOVA'})
+        return {k: {'PMAR_DESCRICAO': r['DESCRICAO'], 'PMAR_ATIVO': 'S'}
+                for k, r in ctx.registros('marcas').items() if k in alterados}
+    monkeypatch.setattr(amb.preset.regras, 'desejados', desejados, raising=False)
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    r = amb.ciclo()
+    assert r.erro is None and (r.inseridos, r.campos) == (2, 4)
+    assert amb.sessao.tabelas['TB_AUX'] == [{'AUX_NOME': 'NOVA', 'AUX_ID': 1}]
+    assert amb.estado.ids('aux') == {('T', 'NOVA'): 1}
+
+
+# ---------------------------------------------------------------- leitura do destino em bloco
+def _carga_pessoas(pessoas, limite, monkeypatch):
+    """Três ciclos de 40 pessoas (inclusão, mudança com linhas apagadas no destino, completa) com o limite
+    da leitura em bloco dado; devolve os resultados, as tabelas e as leituras feitas por ciclo."""
+    import sincronizador.motor.contexto as contexto
+    monkeypatch.setattr(contexto, 'LIMITE_EM_BLOCO', limite)
+    leituras: list[list] = []
+    ler = pessoas.sessao.ler
+
+    def espiar(tabela, chave, colunas=None, filtro=None):
+        leituras[-1].append((tabela, dict(filtro or {})))
+        return ler(tabela, chave, colunas, filtro)
+    pessoas.sessao.ler = espiar
+    regs = [{'CODIGO': c, 'NOME': f'P{c}', 'OBS': f'O{c}'} for c in range(1, 41)]
+    resultados = []
+    leituras.append([])
+    pessoas.gravar(regs)
+    resultados.append(pessoas.ciclo())
+    # linha secundária apagada (volta), principal apagada (não volta), nome mudado na origem
+    pessoas.sessao.tabelas['TB_C'] = [l for l in pessoas.sessao.tabelas['TB_C'] if l['C_P'] != 10]
+    pessoas.sessao.tabelas['TB_P'] = [l for l in pessoas.sessao.tabelas['TB_P'] if l['P_ID'] != 11]
+    pessoas.sessao.commit()
+    leituras.append([])
+    pessoas.gravar([{**r, 'NOME': r['NOME'] + '*', 'DT_UPGRADE': '20261203100000'} if r['CODIGO'] % 3 == 0 else r
+                    for r in regs])
+    resultados.append(pessoas.ciclo(completa=True))
+    leituras.append([])
+    resultados.append(pessoas.ciclo(completa=True))
+    resumo = [(r.erro, r.inseridos, r.atualizados, r.campos, r.avisos) for r in resultados]
+    return resumo, (pessoas.tabela('TB_P'), pessoas.tabela('TB_C')), leituras
+
+
+def test_leitura_em_bloco_da_o_mesmo_resultado(tmp_path, monkeypatch):
+    """Acima do limite de identidades, cada tabela é lida uma vez e consultada em memória; o resultado
+    (gravações, contadores, avisos) é o mesmo da leitura por identidade."""
+    saidas = {}
+    for nome, limite in (('por_identidade', 10_000), ('em_bloco', 5)):
+        (tmp_path / nome).mkdir()
+        gerador = _criar_pessoas(tmp_path / nome)
+        try:
+            saidas[nome] = _carga_pessoas(next(gerador), limite, monkeypatch)
+        finally:
+            next(gerador, None)
+    resumo, tabelas, _ = saidas['por_identidade']
+    assert saidas['em_bloco'][:2] == (resumo, tabelas)
+    assert resumo[0][:3] == (None, 80, 0)
+    assert resumo[1][:3] == (None, 1, 13) and resumo[1][4] == ['Registro 4 apagado no UpSystem: não recriado']
+    assert resumo[2][:3] == (None, 0, 0)
+    # por identidade: uma leitura por identidade e tabela; em bloco: cada tabela lida uma vez por ciclo,
+    # com as colunas constantes da chave (C_EMP) no filtro
+    por_ident = saidas['por_identidade'][2]
+    em_bloco = saidas['em_bloco'][2]
+    assert sum(t == 'TB_P' and 'P_ID' in f for t, f in por_ident[0]) == 40
+    for leituras in em_bloco:
+        tabelas_lidas = [(t, f) for t, f in leituras if 'P_ID' not in f and 'C_P' not in f]
+        assert ('TB_P', {}) in tabelas_lidas and ('TB_C', {'C_EMP': 1}) in tabelas_lidas
+        assert not any('C_P' in f for _, f in leituras)
+        assert sum(t == 'TB_P' and f == {} for t, f in leituras) == 1
+

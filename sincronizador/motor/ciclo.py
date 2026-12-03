@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from . import contexto as _contexto
 from .contexto import Contexto
 from .conversoes import converter
 from .decisao import decidir
@@ -83,27 +84,35 @@ def _texto_chave(chave: tuple) -> str:
     return str(chave[0]) if len(chave) == 1 else ' / '.join(str(v) for v in chave)
 
 
-def _sugerido(chave: tuple) -> int | None:
-    v = chave[0] if len(chave) == 1 else None
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
-
-
 def _canonica(chave: tuple) -> tuple:
     return tuple(canonico(v) for v in chave)
 
 
-def _ids_do_ciclo(ctx: Contexto, tipo: str, desejados: dict[tuple, dict], tabela: str,
-                  col_id: str, sugerir: bool = True) -> dict[tuple, int]:
-    """ID de cada identidade desejada. Primeiro reserva todo sugerido livre e só depois dá
-    maior+1 aos demais, para que código = ID não dependa da ordem dos registros.
-    Sem `sugerir`, todo ID novo é maior+1, na ordem do dict."""
-    if not sugerir:
-        return {chave: ctx.id(tipo, chave, None, tabela, col_id) for chave in desejados}
-    for chave in desejados:
-        sugerido = _sugerido(chave)
-        if sugerido is not None:
-            ctx.reservar_sugerido(tipo, chave, sugerido, tabela, col_id)
-    return {chave: ctx.id(tipo, chave, _sugerido(chave), tabela, col_id) for chave in desejados}
+class _Atuais:
+    """Linha atual do destino por chave. Poucas identidades: uma leitura por chave. Acima de
+    `contexto.LIMITE_EM_BLOCO`: a tabela é lida uma vez (filtrada pelas colunas da chave que têm o mesmo
+    valor em todas as linhas desejadas, ex.: a empresa) e consultada em memória; o que o ciclo grava é
+    refletido na memória, para que o resultado seja o mesmo da leitura por chave."""
+
+    def __init__(self, sessao: Sessao, tabela: str, chave: list[str], colunas: list[str], chaves_dest: list[dict]):
+        self._sessao, self._tabela, self._chave, self._colunas = sessao, tabela, chave, colunas
+        self._bloco: dict[tuple, dict] | None = None
+        if len(chaves_dest) > _contexto.LIMITE_EM_BLOCO:
+            filtro = {c: chaves_dest[0][c] for c in chave[:-1]
+                      if len({canonico(d[c]) for d in chaves_dest}) == 1}
+            self._bloco = {_canonica(k): l for k, l in sessao.ler(tabela, chave, colunas, filtro or None).items()}
+
+    def ler(self, chave_dest: dict) -> dict | None:
+        if self._bloco is None:
+            return next(iter(self._sessao.ler(self._tabela, self._chave, self._colunas, chave_dest).values()), None)
+        linha = self._bloco.get(_canonica(tuple(chave_dest[c] for c in self._chave)))
+        return None if linha is None else dict(linha)
+
+    def gravou(self, chave_dest: dict, campos: dict) -> None:
+        if self._bloco is not None:
+            k = _canonica(tuple(chave_dest[c] for c in self._chave))
+            linha = self._bloco.setdefault(k, {c: None for c in self._colunas})
+            linha.update({c: v for c, v in {**campos, **chave_dest}.items() if c in linha or c in self._chave})
 
 
 @dataclass
@@ -168,19 +177,23 @@ def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict],
     tabela = ent.tabela_destino
     col_id = ent.chave_destino[-1]
     colunas = [c.destino for c in ent.campos if c.ligado]
-    ids = _ids_do_ciclo(ctx, ent.nome, desejados, tabela, col_id, ent.id_sugerido) if ent.id_gerado else {}
+    ids = ctx.ids_em_ordem(ent.nome, desejados, tabela, col_id, ent.id_sugerido) if ent.id_gerado else {}
+    linhas: dict[tuple, dict] = {}
     for chave, desejado in desejados.items():
         linha = dict(desejado)
-        id_estado = ctx.id_conhecido(ent.nome, chave) if ent.id_gerado else None
         if ent.id_gerado:
             linha[col_id] = ids[chave]
         faltam = [c for c in ent.chave_destino if c not in linha]
         if faltam:
             raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} sem a coluna da chave '
                              f'{", ".join(faltam)}.')
+        linhas[chave] = linha
+    atuais = _Atuais(sessao, tabela, ent.chave_destino, colunas,
+                     [{c: l[c] for c in ent.chave_destino} for l in linhas.values()])
+    for chave, linha in linhas.items():
+        id_estado = ctx.id_conhecido(ent.nome, chave) if ent.id_gerado else None
         chave_dest = {c: linha[c] for c in ent.chave_destino}
-        atuais = sessao.ler(tabela, ent.chave_destino, colunas, chave_dest)
-        atual = next(iter(atuais.values()), None)
+        atual = atuais.ler(chave_dest)
         if atual is None and id_estado is not None:
             ctx.aviso(f'Registro {_texto_chave(chave)} apagado no UpSystem: não recriado')
             continue
@@ -193,6 +206,7 @@ def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict],
             res.atualizados += 1
         else:
             continue
+        atuais.gravou(chave_dest, gravar)
         for campo, depois in gravar.items():
             lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
         res.campos += len(gravar)
@@ -209,13 +223,14 @@ def _gravar_varias_tabelas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, 
     tabelas = ent.tabela_destino
     principal = tabelas[0]
     campos = {t: ent.campos_da_tabela(t) for t in tabelas}
-    ids = _ids_do_ciclo(ctx, ent.nome, desejados, principal, ent.chave_destino[principal][-1], ent.id_sugerido)
+    ids = ctx.ids_em_ordem(ent.nome, desejados, principal, ent.chave_destino[principal][-1], ent.id_sugerido)
+    linhas: dict[tuple, dict[str, dict]] = {}
     for chave, por_tabela in desejados.items():
         desconhecidas = set(por_tabela) - set(tabelas)
         if desconhecidas:
             raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} para tabela fora do '
                              f'mapeamento: {", ".join(sorted(desconhecidas))}.')
-        id_conhecido = ctx.id_conhecido(ent.nome, chave)
+        linhas[chave] = {}
         for tabela in tabelas:
             if tabela not in por_tabela:
                 continue
@@ -225,9 +240,16 @@ def _gravar_varias_tabelas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, 
             if faltam:
                 raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} em {tabela} sem a coluna '
                                  f'da chave {", ".join(faltam)}.')
+            linhas[chave][tabela] = linha
+    atuais = {t: _Atuais(sessao, t, ent.chave_destino[t], [c.destino for c in campos[t] if c.ligado],
+                         [{c: l[t][c] for c in ent.chave_destino[t]} for l in linhas.values() if t in l])
+              for t in tabelas}
+    for chave, por_tabela in linhas.items():
+        id_conhecido = ctx.id_conhecido(ent.nome, chave)
+        for tabela, linha in por_tabela.items():
+            chave_tab = ent.chave_destino[tabela]
             chave_dest = {c: linha[c] for c in chave_tab}
-            colunas = [c.destino for c in campos[tabela] if c.ligado]
-            atual = next(iter(sessao.ler(tabela, chave_tab, colunas, chave_dest).values()), None)
+            atual = atuais[tabela].ler(chave_dest)
             if atual is None and tabela == principal and id_conhecido is not None:
                 ctx.aviso(f'Registro {_texto_chave(chave)} apagado no UpSystem: não recriado')
                 break
@@ -241,6 +263,7 @@ def _gravar_varias_tabelas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, 
                 res.atualizados += 1
             else:
                 continue
+            atuais[tabela].gravou(chave_dest, gravar)
             for campo, depois in gravar.items():
                 lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
             res.campos += len(gravar)
@@ -348,6 +371,8 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             _gravar_varias_tabelas(ent, ctx, desejados, sessao, lote, res)
         else:
             _gravar_cadastro(ent, ctx, desejados, sessao, lote, res)
+        res.inseridos += ctx.inseridos  # registros auxiliares de `ctx.garantir`
+        res.campos += ctx.campos
 
         for chave, valores in leitura.lidos.items():
             lote.espelhar(chave, valores)
