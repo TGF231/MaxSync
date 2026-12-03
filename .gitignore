@@ -1,0 +1,6 @@
+.venv/
+perfis/
+*.FDB
+*.FBK
+__pycache__/
+.superpowers/
