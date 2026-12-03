@@ -349,3 +349,165 @@ def test_chave_repetida_com_leitura_completa_fica_estavel(amb):
     assert r.erro is None and (r.inseridos, r.atualizados) == (0, 0)
     assert r.lidos == 2  # as duas chaves: a pela marca d'água leria só a 1 (GERAL)
     assert [l['PMAR_DESCRICAO'] for l in amb.linhas()] == ['VAZIO', 'BETA']
+
+
+# ---------------------------------------------------------------- uma entidade, várias tabelas
+_REGRAS_PESSOAS = '''
+def campos_lidos(ent):
+    return ['CODIGO', 'NOME', 'OBS', 'LIGAR', 'SO_P', 'DT_UPGRADE']
+
+
+def desejados(ent, ctx, alterados):
+    saida = {}
+    for chave in sorted(alterados):
+        r = ctx.registros(ent.nome)[chave]
+        if r['LIGAR']:
+            ctx.ligar(ent.nome, chave, r['LIGAR'])
+        linhas = {'TB_P': {'P_NOME': r['NOME'], 'P_GUID': 'G%d' % chave[0]},
+                  'TB_C': {'C_EMP': 1, 'C_OBS': r['OBS']}}
+        if r['SO_P']:
+            del linhas['TB_C']
+        saida[chave] = linhas
+    return saida
+'''
+CAMPOS_PESSOAS = [('CODIGO', 'N', 6), ('NOME', 'C', 30), ('OBS', 'C', 30), ('LIGAR', 'N', 6), ('SO_P', 'L', 1),
+                  ('DT_UPGRADE', 'C', 14)]
+CHAVES_PESSOAS = {'TB_P': ['P_ID'], 'TB_C': ['C_EMP', 'C_P']}
+
+
+@pytest.fixture
+def pessoas(tmp_path):
+    pasta = tmp_path / 'preset'
+    pasta.mkdir()
+    (pasta / 'preset.json').write_text('{"nome": "pessoas"}', encoding='utf-8')
+    (pasta / 'regras.py').write_text(_REGRAS_PESSOAS, encoding='utf-8')
+    (pasta / 'mapeamento.json').write_text(json.dumps({'pessoas': {
+        'tabela_origem': 'PESSOAS', 'chave_origem': ['CODIGO'], 'campo_alteracao': 'DT_UPGRADE',
+        'tabela_destino': ['TB_P', 'TB_C'], 'chave_destino': CHAVES_PESSOAS, 'id_sugerido': False,
+        'campos': [
+            {'destino': 'TB_P.P_NOME', 'origem': None, 'regra': 'origem_prevalece'},
+            {'destino': 'TB_P.P_GUID', 'origem': None, 'regra': 'so_inclusao'},
+            {'destino': 'TB_C.C_OBS', 'origem': None, 'regra': 'origem_prevalece'}]}}), encoding='utf-8')
+    (tmp_path / 'dbf').mkdir()
+
+    class Amb:
+        preset = carregar_preset(pasta)
+        origem = OrigemDbf(tmp_path / 'dbf')
+        estado = Estado(tmp_path / 'estado.db')
+        sessao = SessaoMemoria(tabelas={'TB_P': [{'P_ID': 7, 'P_NOME': 'DE ANTES'}]}, chaves=CHAVES_PESSOAS)
+        _mtime = 1_700_000_000
+
+        def gravar(self, registros):
+            regs = [{'LIGAR': None, 'SO_P': False, 'OBS': '', 'DT_UPGRADE': '20261201100000', **r}
+                    for r in registros]
+            caminho = gravar_dbf(tmp_path / 'dbf' / 'PESSOAS.DBF', CAMPOS_PESSOAS, regs)
+            Amb._mtime += 10
+            os.utime(caminho, (Amb._mtime, Amb._mtime))
+
+        def ciclo(self, **kw):
+            return sincronizar_entidade(self.preset, 'pessoas', self.origem, self.sessao, self.estado, **kw)
+
+        def tabela(self, nome):
+            return sorted(self.sessao.tabelas.get(nome, []), key=lambda l: tuple(l[c] for c in CHAVES_PESSOAS[nome]))
+
+    a = Amb()
+    yield a
+    a.estado.close()
+
+
+def test_varias_tabelas_mapeamento():
+    ent = carregar_preset(PRESETS / 'teste').entidades['marcas']
+    assert ent.id_sugerido is True  # padrão
+
+
+def test_varias_tabelas_inclui_nas_duas(pessoas):
+    ent = pessoas.preset.entidades['pessoas']
+    assert ent.chave_destino == CHAVES_PESSOAS and ent.id_sugerido is False
+    pessoas.gravar([{'CODIGO': 2, 'NOME': 'ANA', 'OBS': 'X'}, {'CODIGO': 1, 'NOME': 'BIA', 'OBS': 'Y'}])
+    r = pessoas.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados) == (4, 0)  # linhas nas duas tabelas
+    assert r.campos == 6
+    # sem sugerido: maior+1 (7) na ordem do dict de desejados (código 1 antes do 2)
+    assert pessoas.tabela('TB_P') == [{'P_ID': 7, 'P_NOME': 'DE ANTES'}, {'P_ID': 8, 'P_NOME': 'BIA', 'P_GUID': 'G1'},
+                                      {'P_ID': 9, 'P_NOME': 'ANA', 'P_GUID': 'G2'}]
+    assert pessoas.tabela('TB_C') == [{'C_EMP': 1, 'C_P': 8, 'C_OBS': 'Y'}, {'C_EMP': 1, 'C_P': 9, 'C_OBS': 'X'}]
+    assert pessoas.estado.ids('pessoas') == {(1,): 8, (2,): 9}
+    assert {(h['tabela'], h['chave'], h['campo']) for h in pessoas.estado.historico()} == {
+        ('TB_P', (1,), 'P_NOME'), ('TB_P', (1,), 'P_GUID'), ('TB_C', (1,), 'C_OBS'),
+        ('TB_P', (2,), 'P_NOME'), ('TB_P', (2,), 'P_GUID'), ('TB_C', (2,), 'C_OBS')}
+
+
+def test_varias_tabelas_atualiza_so_a_secundaria(pessoas):
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA', 'OBS': 'Y'}])
+    pessoas.ciclo()
+    pessoas.sessao.comandos.clear()
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA', 'OBS': 'NOVA', 'DT_UPGRADE': '20261203100000'}])
+    r = pessoas.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados, r.campos) == (0, 1, 1)
+    assert pessoas.sessao.comandos == [('atualizar', 'TB_C', {'chave': {'C_EMP': 1, 'C_P': 8},
+                                                              'campos': {'C_OBS': 'NOVA'}})]
+
+
+def test_varias_tabelas_secundaria_ausente_inclui(pessoas):
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA', 'OBS': 'Y'}])
+    pessoas.ciclo()
+    pessoas.sessao.tabelas['TB_C'] = []
+    pessoas.sessao.commit()
+    pessoas.sessao.comandos.clear()
+    r = pessoas.ciclo(completa=True)
+    assert r.erro is None and r.avisos == [] and (r.inseridos, r.atualizados) == (1, 0)
+    assert pessoas.sessao.comandos == [('inserir', 'TB_C', {'C_EMP': 1, 'C_P': 8, 'C_OBS': 'Y'})]
+
+
+def test_varias_tabelas_principal_apagada_nao_recria(pessoas):
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA', 'OBS': 'Y'}])
+    pessoas.ciclo()
+    pessoas.sessao.tabelas['TB_P'] = [l for l in pessoas.sessao.tabelas['TB_P'] if l['P_ID'] != 8]
+    pessoas.sessao.commit()
+    pessoas.sessao.comandos.clear()
+    r = pessoas.ciclo(completa=True)
+    assert r.erro is None and r.avisos == ['Registro 1 apagado no UpSystem: não recriado']
+    assert pessoas.sessao.comandos == []
+
+
+def test_varias_tabelas_tabela_fora_do_dict_nao_e_tocada(pessoas):
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA', 'SO_P': True}])
+    r = pessoas.ciclo()
+    assert r.erro is None and r.inseridos == 1 and pessoas.tabela('TB_C') == []
+
+
+def test_ligar_reaproveita_id(pessoas):
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA', 'OBS': 'Y', 'LIGAR': 7}, {'CODIGO': 2, 'NOME': 'ANA'}])
+    r = pessoas.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados) == (3, 1)
+    # a pessoa 7 já existia: atualizada (só o que a regra permite) e ganha a linha secundária
+    assert pessoas.tabela('TB_P') == [{'P_ID': 7, 'P_NOME': 'BIA'}, {'P_ID': 8, 'P_NOME': 'ANA', 'P_GUID': 'G2'}]
+    assert pessoas.tabela('TB_C') == [{'C_EMP': 1, 'C_P': 7, 'C_OBS': 'Y'}, {'C_EMP': 1, 'C_P': 8, 'C_OBS': ''}]
+    assert pessoas.estado.ids('pessoas') == {(1,): 7, (2,): 8}
+
+
+def test_ligar_vale_para_id_conhecido_e_ids_ligados(tmp_path):
+    from sincronizador.motor.contexto import Contexto
+    estado = Estado(tmp_path / 'estado.db')
+    try:
+        lote = estado.novo_lote('x')
+        lote.ligar_id('x', (9,), 3)
+        estado.aplicar(lote)
+        lote = estado.novo_lote('x')
+        ctx = Contexto(None, SessaoMemoria(), {}, estado, lote, 'x', {}, {})
+        ctx.ligar('x', (1,), 50)
+        assert ctx.id_conhecido('x', (1,)) == 50 and ctx.id('x', (1,)) == 50
+        assert ctx.ids_ligados('x') == {3, 50}
+        ctx.cache['a'] = 1
+        assert ctx.cache == {'a': 1}
+        estado.aplicar(lote)
+        assert estado.ids('x') == {(9,): 3, (1,): 50}
+    finally:
+        estado.close()
+
+
+def test_varias_tabelas_sem_desejados_nao_implementada(pessoas, monkeypatch):
+    monkeypatch.delattr(pessoas.preset.regras, 'desejados')
+    pessoas.gravar([{'CODIGO': 1, 'NOME': 'BIA'}])
+    with pytest.raises(NotImplementedError):
+        pessoas.ciclo()

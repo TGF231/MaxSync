@@ -9,6 +9,9 @@ histórico). Simulação e erro desfazem o destino e não aplicam o lote.
 Lista (`tipo='lista'`): a mesma leitura; `desejados()` devolve `{dono: {item: linha}}` e, para
 cada dono afetado, inclui o item desejado ausente, remove só o item próprio (incluído pelo motor)
 que deixou de ser desejado e nunca mexe no item do usuário. Ao fim, `regras.depois_das_listas`.
+
+Várias tabelas (`tabela_destino` lista): `desejados()` devolve `{identidade: {tabela: linha}}`; um só ID
+por identidade, que vai na última coluna da chave de cada tabela; cada tabela é lida e gravada à parte.
 """
 import re
 from dataclasses import dataclass, field
@@ -90,9 +93,12 @@ def _canonica(chave: tuple) -> tuple:
 
 
 def _ids_do_ciclo(ctx: Contexto, tipo: str, desejados: dict[tuple, dict], tabela: str,
-                  col_id: str) -> dict[tuple, int]:
+                  col_id: str, sugerir: bool = True) -> dict[tuple, int]:
     """ID de cada identidade desejada. Primeiro reserva todo sugerido livre e só depois dá
-    maior+1 aos demais, para que código = ID não dependa da ordem dos registros."""
+    maior+1 aos demais, para que código = ID não dependa da ordem dos registros.
+    Sem `sugerir`, todo ID novo é maior+1, na ordem do dict."""
+    if not sugerir:
+        return {chave: ctx.id(tipo, chave, None, tabela, col_id) for chave in desejados}
     for chave in desejados:
         sugerido = _sugerido(chave)
         if sugerido is not None:
@@ -162,7 +168,7 @@ def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict],
     tabela = ent.tabela_destino
     col_id = ent.chave_destino[-1]
     colunas = [c.destino for c in ent.campos if c.ligado]
-    ids = _ids_do_ciclo(ctx, ent.nome, desejados, tabela, col_id) if ent.id_gerado else {}
+    ids = _ids_do_ciclo(ctx, ent.nome, desejados, tabela, col_id, ent.id_sugerido) if ent.id_gerado else {}
     for chave, desejado in desejados.items():
         linha = dict(desejado)
         id_estado = ctx.id_conhecido(ent.nome, chave) if ent.id_gerado else None
@@ -190,6 +196,54 @@ def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict],
         for campo, depois in gravar.items():
             lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
         res.campos += len(gravar)
+
+
+def _gravar_varias_tabelas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict[str, dict]],
+                           sessao: Sessao, lote: Lote, res: Resultado) -> None:
+    """Uma identidade, várias tabelas: o mesmo ID na última coluna da chave de cada tabela.
+
+    Para cada tabela presente na linha desejada: lê a atual pela chave e grava só o que `decidir()`
+    mandar (inclusão sem os valores NULL, que ficam com o padrão do banco, como no migrador). Tabela
+    ausente do dict não é tocada. Sem a linha da primeira tabela e com ID já conhecido: "apagado no
+    UpSystem", a identidade inteira fica de fora; linha ausente numa tabela secundária é incluída."""
+    tabelas = ent.tabela_destino
+    principal = tabelas[0]
+    campos = {t: ent.campos_da_tabela(t) for t in tabelas}
+    ids = _ids_do_ciclo(ctx, ent.nome, desejados, principal, ent.chave_destino[principal][-1], ent.id_sugerido)
+    for chave, por_tabela in desejados.items():
+        desconhecidas = set(por_tabela) - set(tabelas)
+        if desconhecidas:
+            raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} para tabela fora do '
+                             f'mapeamento: {", ".join(sorted(desconhecidas))}.')
+        id_conhecido = ctx.id_conhecido(ent.nome, chave)
+        for tabela in tabelas:
+            if tabela not in por_tabela:
+                continue
+            chave_tab = ent.chave_destino[tabela]
+            linha = {**por_tabela[tabela], chave_tab[-1]: ids[chave]}
+            faltam = [c for c in chave_tab if c not in linha]
+            if faltam:
+                raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} em {tabela} sem a coluna '
+                                 f'da chave {", ".join(faltam)}.')
+            chave_dest = {c: linha[c] for c in chave_tab}
+            colunas = [c.destino for c in campos[tabela] if c.ligado]
+            atual = next(iter(sessao.ler(tabela, chave_tab, colunas, chave_dest).values()), None)
+            if atual is None and tabela == principal and id_conhecido is not None:
+                ctx.aviso(f'Registro {_texto_chave(chave)} apagado no UpSystem: não recriado')
+                break
+            gravar = decidir(campos[tabela], linha, atual)
+            if atual is None:
+                gravar = {c: v for c, v in gravar.items() if v is not None}
+                sessao.inserir(tabela, {**gravar, **chave_dest})
+                res.inseridos += 1
+            elif gravar:
+                sessao.atualizar(tabela, chave_dest, gravar)
+                res.atualizados += 1
+            else:
+                continue
+            for campo, depois in gravar.items():
+                lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
+            res.campos += len(gravar)
 
 
 def _gravar_listas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict[tuple, dict]], sessao: Sessao,
@@ -254,9 +308,13 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
     if ent.tipo not in ('cadastro', 'lista'):
         raise NotImplementedError(f'Entidade "{nome}" do tipo "{ent.tipo}": só cadastros e listas são '
                                   'sincronizados aqui.')
-    if not isinstance(ent.tabela_destino, str):
-        raise NotImplementedError(f'Entidade "{nome}" com várias tabelas de destino ainda não é suportada.')
     lista = ent.tipo == 'lista'
+    varias = not isinstance(ent.tabela_destino, str)
+    if varias and (lista or not ent.id_gerado):
+        raise NotImplementedError(f'Entidade "{nome}" com várias tabelas de destino: só cadastro com ID gerado.')
+    if varias and not hasattr(regras, 'desejados'):
+        raise NotImplementedError(f'Entidade "{nome}" com várias tabelas de destino sem desejados() nas regras '
+                                  'do preset: não há padrão para várias tabelas.')
     if lista and not hasattr(regras, 'desejados'):
         raise NotImplementedError(f'Lista "{nome}" sem desejados() nas regras do preset: não há padrão '
                                   'para listas.')
@@ -286,6 +344,8 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             _gravar_listas(ent, ctx, desejados, sessao, estado, lote, res)
             if hasattr(regras, 'depois_das_listas'):
                 ctx.avisos.extend(regras.depois_das_listas(ctx, sessao) or [])
+        elif varias:
+            _gravar_varias_tabelas(ent, ctx, desejados, sessao, lote, res)
         else:
             _gravar_cadastro(ent, ctx, desejados, sessao, lote, res)
 

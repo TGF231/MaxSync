@@ -47,3 +47,19 @@ def test_ajustes_parametros_e_novos_campos():
 def test_ajustes_invalidos(ajustes):
     with pytest.raises(ValueError):
         carregar_preset(PRESETS / 'teste', ajustes)
+
+
+@pytest.mark.parametrize('chave, destino', [
+    (['P_ID'], 'TB_P.P_NOME'),                          # várias tabelas pedem chave por tabela
+    ({'TB_P': ['P_ID']}, 'TB_P.P_NOME'),                # falta a chave de TB_C
+    ({'TB_P': ['P_ID'], 'TB_C': ['C_P']}, 'P_NOME'),    # campo sem a tabela
+    ({'TB_P': ['P_ID'], 'TB_C': ['C_P']}, 'TB_X.P_NOME'),  # tabela fora da lista
+])
+def test_varias_tabelas_mapeamento_invalido(tmp_path, chave, destino):
+    import json
+    (tmp_path / 'regras.py').write_text('', encoding='utf-8')
+    (tmp_path / 'mapeamento.json').write_text(json.dumps({'p': {
+        'tabela_origem': 'P', 'chave_origem': ['CODIGO'], 'tabela_destino': ['TB_P', 'TB_C'],
+        'chave_destino': chave, 'campos': [{'destino': destino, 'origem': None}]}}), encoding='utf-8')
+    with pytest.raises(ValueError):
+        carregar_preset(tmp_path)

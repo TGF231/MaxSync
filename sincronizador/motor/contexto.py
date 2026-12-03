@@ -12,6 +12,7 @@ class Contexto:
         self.sessao = sessao
         self.parametros = parametros
         self.avisos: list[str] = []
+        self.cache: dict = {}  # livre para as regras, só durante este ciclo (ex.: tabelas de apoio do destino)
         self._estado = estado
         self._lote = lote
         self._ent_nome = ent_nome
@@ -19,6 +20,7 @@ class Contexto:
         self._lidos = lidos
         self._espelhos: dict[str, dict[tuple, dict]] = {}
         self._dados: dict[tuple[str, tuple], int] = {}  # (tipo, chave) -> id dado neste ciclo
+        self._ligados: dict[tuple[str, tuple], int] = {}  # (tipo, chave) -> id existente ligado neste ciclo
         self._reservados: dict[tuple[str, str], set[int]] = {}  # (tabela, coluna) -> ids dados
         self._ids_estado: dict[str, dict[tuple, int]] = {}  # o estado não muda durante o ciclo
         self._usados_estado: dict[str, set[int]] = {}
@@ -42,8 +44,21 @@ class Contexto:
         return self._ids_estado[tipo]
 
     def id_conhecido(self, tipo: str, chave: tuple) -> int | None:
-        """ID ligado à identidade no estado (de ciclos anteriores), sem gerar um novo."""
-        return self._do_estado(tipo).get(chave)
+        """ID ligado à identidade no estado (de ciclos anteriores) ou por `ligar` neste ciclo, sem gerar um novo."""
+        existente = self._do_estado(tipo).get(chave)
+        return existente if existente is not None else self._ligados.get((tipo, chave))
+
+    def ligar(self, tipo: str, chave: tuple, id: int) -> None:
+        """Liga a identidade a um ID que já existe no destino (ex.: a pessoa do fornecedor para o cliente,
+        ou uma pessoa cadastrada à mão). Vale para `id_conhecido` e `id` neste ciclo e vai para o lote."""
+        self._ligados[(tipo, chave)] = id
+        self._lote.ligar_id(tipo, chave, id)
+
+    def ids_ligados(self, tipo: str) -> set[int]:
+        """IDs que alguma identidade do tipo já usa: do estado, ligados ou dados neste ciclo."""
+        return (set(self._do_estado(tipo).values())
+                | {i for (t, _), i in self._ligados.items() if t == tipo}
+                | {i for (t, _), i in self._dados.items() if t == tipo})
 
     def id(self, tipo: str, chave: tuple, sugerido: int | None = None, tabela: str = '', coluna: str = '') -> int:
         """ID da identidade: do estado; senão o dado neste ciclo; senão o sugerido se livre; senão maior+1."""

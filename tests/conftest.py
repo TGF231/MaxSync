@@ -68,6 +68,12 @@ def banco_limpo():
     yield from _copia_banco()
 
 
+@pytest.fixture(scope='module')
+def banco_pessoas():
+    """Outra cópia gbak de DADOS_LIMPO.FDB só deste módulo, para a carga de pessoas (com estado próprio)."""
+    yield from _copia_banco()
+
+
 @pytest.fixture
 def banco_proprio():
     """Cópia gbak de DADOS_LIMPO.FDB só deste teste."""

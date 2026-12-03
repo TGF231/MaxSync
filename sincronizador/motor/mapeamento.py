@@ -30,8 +30,10 @@ class Entidade:
     tabela_origem: str
     chave_origem: list[str]
     campo_alteracao: str | None
+    # lista: uma entidade grava em várias tabelas; `chave_destino` vira {tabela: [colunas]} e cada
+    # `Campo.destino` é "TABELA.COLUNA"
     tabela_destino: str | list[str]
-    chave_destino: list[str]
+    chave_destino: list[str] | dict[str, list[str]]
     depende_de: list[str]
     campos: list[Campo]
     tipo: str = 'cadastro'
@@ -39,6 +41,13 @@ class Entidade:
     id_gerado: bool = True
     # True: com a assinatura mudada, lê a tabela inteira (sem marca d'água); para tabelas pequenas
     leitura_completa: bool = False
+    # False: o ID novo é sempre maior+1, mesmo quando a identidade é um único inteiro (código ≠ ID)
+    id_sugerido: bool = True
+
+    def campos_da_tabela(self, tabela: str) -> list[Campo]:
+        """Campos de uma das tabelas de destino, com o destino sem o prefixo da tabela."""
+        prefixo = tabela + '.'
+        return [replace(c, destino=c.destino[len(prefixo):]) for c in self.campos if c.destino.startswith(prefixo)]
 
 
 @dataclass
@@ -63,13 +72,32 @@ def _campo(d: dict) -> Campo:
         calculado=d.get('calculado', origem is None))
 
 
+def _destino_varias_tabelas(nome: str, d: dict) -> tuple[list[str], dict[str, list[str]]]:
+    tabelas = list(d['tabela_destino'])
+    chave = d['chave_destino']
+    if not isinstance(chave, dict) or set(chave) != set(tabelas):
+        raise ValueError(f'Entidade "{nome}" grava em {", ".join(tabelas)}: "chave_destino" tem de dar as '
+                         'colunas da chave de cada uma dessas tabelas.')
+    for c in d['campos']:
+        tabela, _, coluna = c['destino'].partition('.')
+        if not coluna or tabela not in tabelas:
+            raise ValueError(f'Campo "{c["destino"]}" da entidade "{nome}": o destino tem de ser '
+                             f'TABELA.COLUNA, com a tabela entre {", ".join(tabelas)}.')
+    return tabelas, {t: list(chave[t]) for t in tabelas}
+
+
 def _entidade(nome: str, d: dict) -> Entidade:
+    if isinstance(d['tabela_destino'], list):
+        tabela_destino, chave_destino = _destino_varias_tabelas(nome, d)
+    else:
+        tabela_destino, chave_destino = d['tabela_destino'], list(d['chave_destino'])
     return Entidade(
         nome=nome, tabela_origem=d['tabela_origem'], chave_origem=list(d['chave_origem']),
-        campo_alteracao=d.get('campo_alteracao'), tabela_destino=d['tabela_destino'],
-        chave_destino=list(d['chave_destino']), depende_de=list(d.get('depende_de', [])),
+        campo_alteracao=d.get('campo_alteracao'), tabela_destino=tabela_destino,
+        chave_destino=chave_destino, depende_de=list(d.get('depende_de', [])),
         campos=[_campo(c) for c in d['campos']], tipo=d.get('tipo', 'cadastro'),
-        id_gerado=bool(d.get('id_gerado', True)), leitura_completa=bool(d.get('leitura_completa', False)))
+        id_gerado=bool(d.get('id_gerado', True)), leitura_completa=bool(d.get('leitura_completa', False)),
+        id_sugerido=bool(d.get('id_sugerido', True)))
 
 
 def _ler_json(arquivo: Path) -> dict:

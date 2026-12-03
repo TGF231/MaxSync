@@ -141,3 +141,185 @@ def test_apoio_assinatura_nova_sem_mudanca_nao_grava(banco_proprio, tmp_path):
         estado.close()
     assert {n: (r.erro, r.inseridos, r.atualizados, r.excluidos) for n, r in segundo.items()} ==         dict.fromkeys(APOIO, (None, 0, 0, 0))
     assert segundo['grupos'].lidos == 75  # leitura completa: todos os códigos, não só o mais novo
+
+
+# ---------------------------------------------------------------- pessoas (fornecedores e clientes)
+PESSOAS = APOIO + ('fornecedores', 'clientes')
+TABELAS_PESSOA = {'TB_PESSOA': ['PES_ID'], 'TB_FORNECEDOR': ['FOR_EMPRESA', 'FOR_PESSOA'],
+                  'TB_CLIENTE': ['CLI_EMPRESA', 'CLI_PESSOA']}
+# não podem ser iguais ao alvo: o GUID é aleatório e as datas de cadastro sem origem são "hoje" (HOJE do
+# migrador); PES_ULTIMA_ALTERACAO é o instante da gravação (gatilho do UpSystem)
+SEMPRE_DIFERENTES = {'TB_PESSOA': {'PES_GUID', 'PES_ULTIMA_ALTERACAO'}, 'TB_FORNECEDOR': {'FOR_DT_CADASTRO'},
+                     'TB_CLIENTE': set()}
+
+
+def _preset(nomes):
+    preset = carregar_preset(PRESET)
+    return replace(preset, entidades={n: preset.entidades[n] for n in nomes})
+
+
+def _pessoas(sessao) -> dict[str, dict]:
+    return {t: {k[-1]: l for k, l in sessao.ler(t, chave).items()} for t, chave in TABELAS_PESSOA.items()}
+
+
+def _ler_pessoas_alvo() -> dict[str, dict]:
+    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir()
+    try:
+        return _pessoas(sessao)
+    finally:
+        sessao.fechar()
+
+
+@pytest.fixture(scope='module')
+def carga_pessoas(banco_pessoas, tmp_path_factory):
+    """Apoio + fornecedores + clientes no banco limpo: o primeiro ciclo, um normal e um completo."""
+    preset = _preset(PESSOAS)
+    estado = Estado(tmp_path_factory.mktemp('pessoas') / 'estado.sqlite')
+    upsystem = UpSystem(**banco_pessoas)
+    origem = OrigemDbf(PASTA_DBF)
+    try:
+        ciclos = [executar_ciclo(preset, origem, upsystem.abrir, estado),
+                  executar_ciclo(preset, origem, upsystem.abrir, estado),
+                  executar_ciclo(preset, origem, upsystem.abrir, estado, completa=True)]
+        sessao = upsystem.abrir()
+        try:
+            banco = _pessoas(sessao)
+        finally:
+            sessao.fechar()
+        ids = {t: estado.ids(t) for t in ('fornecedores', 'clientes', 'clientes_unidos')}
+        yield [{r.entidade: r for r in c} for c in ciclos], banco, ids
+    finally:
+        estado.close()
+
+
+def test_pessoas_iguais_ao_migrador(carga_pessoas):
+    ciclos, banco, ids = carga_pessoas
+    primeiro = ciclos[0]
+    assert {n: r.erro for n, r in primeiro.items()} == dict.fromkeys(PESSOAS)
+    # os mesmos avisos de cidade do migrador (conferencia_simulacao_2026-12-03.txt: 1 fornecedor, 21 clientes)
+    assert primeiro['fornecedores'].avisos == ["fornecedor 85: cidade ''/ (IBGE ) não encontrada"]
+    assert len(primeiro['clientes'].avisos) == 21
+    assert all(' não encontrada' in a for a in primeiro['clientes'].avisos)
+    alvo = _ler_pessoas_alvo()
+    origem = OrigemDbf(PASTA_DBF)
+    clientes = {r['CODIGO']: r for r in origem.ler('CLIENTES', campos=['CODIGO', 'CADASTRO'])}
+
+    assert len(ids['fornecedores']) == 405 and len(ids['clientes']) == 1382
+    # 50 com os DBFs de 03/12 (o brief cita 49, a conferência do migrador de 30/11; a simulação do
+    # migrador de 03/12 e o alvo dão 50 pessoas que são fornecedor e cliente)
+    assert len(ids['clientes_unidos']) == 50
+    assert set(ids['clientes_unidos'].items()) <= set(ids['clientes'].items())
+    assert set(ids['clientes_unidos'].values()) <= set(ids['fornecedores'].values())
+    alvo_unidos = {i for i, l in alvo['TB_PESSOA'].items() if l['PES_CLIENTE'] == 'S' and l['PES_FORNECEDOR'] == 'S'}
+    assert alvo_unidos == set(ids['clientes_unidos'].values())
+    assert {n: r.inseridos for n, r in primeiro.items() if n in ('fornecedores', 'clientes')} == {
+        'fornecedores': 2 * 405, 'clientes': 1382 + (1382 - 50)}
+    assert primeiro['clientes'].atualizados == 50  # a pessoa do fornecedor vira cliente
+
+    # mesmos IDs do alvo (fornecedores e depois os clientes novos, por CODIGO, a partir de maior+1)
+    for tabela in TABELAS_PESSOA:
+        assert set(banco[tabela]) == set(alvo[tabela]), tabela
+
+    # campo a campo, por ID, menos o que não pode ser igual
+    hoje_cli = {ids['clientes'][(c,)] for c, r in clientes.items() if r['CADASTRO'] is None}
+    diferencas = []
+    for tabela, linhas in alvo.items():
+        for pid, esperado in linhas.items():
+            obtido = banco[tabela][pid]
+            fora = set(SEMPRE_DIFERENTES[tabela])
+            if tabela == 'TB_PESSOA' and (pid in ids['fornecedores'].values() or pid in hoje_cli):
+                fora.add('PES_DT_CADASTRO')
+            if tabela == 'TB_CLIENTE' and pid in hoje_cli:
+                fora.add('CLI_DT_CADASTRO')
+            diferencas += [(tabela, pid, c, obtido[c], v) for c, v in esperado.items()
+                           if c not in fora and obtido[c] != v]
+    assert diferencas == []
+
+    # por identidade, independente do ID: código interno e observação do cliente
+    alvo_cli = {int(l['CLI_OBSERVACAO'].split('\n')[0].rsplit(' ', 1)[1]): l['CLI_OBSERVACAO']
+                for pid, l in alvo['TB_CLIENTE'].items() if pid != 1}
+    assert {c: banco['TB_CLIENTE'][i]['CLI_OBSERVACAO'] for (c,), i in ids['clientes'].items()} == alvo_cli
+    alvo_forn = {l['PES_CODIGO_INTERNO']: i for i, l in alvo['TB_PESSOA'].items() if l['PES_FORNECEDOR'] == 'S'}
+    assert {str(c): banco['TB_PESSOA'][i]['PES_CODIGO_INTERNO'] for (c,), i in ids['fornecedores'].items()} == \
+        {c: c for c in alvo_forn}
+    unidos = set(ids['clientes_unidos'])
+    assert all(banco['TB_PESSOA'][i]['PES_CODIGO_INTERNO'] == str(c)
+               for (c,), i in ids['clientes'].items() if (c,) not in unidos)
+
+
+def test_pessoas_segunda_vez_nao_grava(carga_pessoas):
+    ciclos, _, _ = carga_pessoas
+    for ciclo in ciclos[1:]:
+        assert {n: (r.erro, r.inseridos, r.atualizados, r.excluidos) for n, r in ciclo.items()} == \
+            dict.fromkeys(PESSOAS, (None, 0, 0, 0))
+    assert ciclos[2]['clientes'].lidos == 1382  # o ciclo completo relê e compara, sem gravar
+
+
+def test_cliente_cadastrado_a_mao_nao_duplica(banco_proprio, tmp_path):
+    """Pessoas cadastradas à mão no UpSystem com o CPF de um cliente e o CNPJ de um fornecedor: o motor
+    liga o cliente e o fornecedor a elas, só preenche o vazio e não cria outra pessoa."""
+    origem = OrigemDbf(PASTA_DBF)
+    forn = {r['CODIGO']: r for r in origem.ler('FORNECED', campos=['CODIGO', 'CNPJ', 'ENDERECO'])}
+    cli = {r['CODIGO']: r for r in origem.ler('CLIENTES', campos=['CODIGO', 'CPF', 'CNPJ', 'COD_FORN', 'ENDERECO',
+                                                                  'TELEFONE'])}
+    docs_forn = {''.join(ch for ch in r['CNPJ'] if ch.isdigit()) for r in forn.values()}
+
+    def digitos(s):
+        return ''.join(ch for ch in s if ch.isdigit())
+    # cliente com CPF válido, sem fornecedor, com telefone e endereço no Autosys
+    cod_cli, k = next((c, r) for c, r in sorted(cli.items())
+                      if len(digitos(r['CPF'])) == 11 and len(set(digitos(r['CPF']))) > 1 and not r['CNPJ'].strip()
+                      and not r['COD_FORN'] and digitos(r['CPF']) not in docs_forn and r['TELEFONE'] and r['ENDERECO']
+                      and sum(digitos(x['CPF']) == digitos(r['CPF']) for x in cli.values()) == 1)
+    cpf = digitos(k['CPF'])
+    cod_forn, f = next((c, r) for c, r in sorted(forn.items())
+                       if len(digitos(r['CNPJ'])) == 14 and r['ENDERECO']
+                       and sum(digitos(x['CNPJ']) == digitos(r['CNPJ']) for x in forn.values()) == 1
+                       and all(x['COD_FORN'] != c for x in cli.values())
+                       and all(digitos(x['CPF']) != digitos(r['CNPJ']) and digitos(x['CNPJ']) != digitos(r['CNPJ'])
+                               for x in cli.values()))
+    cnpj = digitos(f['CNPJ'])
+
+    upsystem = UpSystem(**banco_proprio)
+    sessao = upsystem.abrir()
+    try:
+        base = sessao.maior('TB_PESSOA', 'PES_ID')
+        a_mao = {base + 1: {'PES_TIPO_PESSOA': 'F', 'PES_RSOCIAL_NOME': 'CLIENTE DIGITADO', 'PES_CNPJ_CPF': cpf,
+                            'PES_TELEFONE': '(00) 0000-0000', 'PES_STATUS': 'A'},
+                 base + 2: {'PES_TIPO_PESSOA': 'J', 'PES_RSOCIAL_NOME': 'FORNECEDOR DIGITADO', 'PES_CNPJ_CPF': cnpj,
+                            'PES_STATUS': 'A'}}
+        for pid, linha in a_mao.items():
+            sessao.inserir('TB_PESSOA', {'PES_ID': pid, **linha})
+        sessao.commit()
+    finally:
+        sessao.fechar()
+
+    estado = Estado(tmp_path / 'estado.sqlite')
+    try:
+        res = {r.entidade: r for r in executar_ciclo(_preset(('fornecedores', 'clientes')), origem, upsystem.abrir,
+                                                     estado)}
+        ids = {t: estado.ids(t) for t in ('fornecedores', 'clientes')}
+    finally:
+        estado.close()
+    assert {n: r.erro for n, r in res.items()} == {'fornecedores': None, 'clientes': None}
+    assert ids['clientes'][(cod_cli,)] == base + 1 and ids['fornecedores'][(cod_forn,)] == base + 2
+
+    sessao = upsystem.abrir()
+    try:
+        pessoas = sessao.ler('TB_PESSOA', ['PES_ID'])
+        clientes = sessao.ler('TB_CLIENTE', ['CLI_EMPRESA', 'CLI_PESSOA'])
+        fornecedores = sessao.ler('TB_FORNECEDOR', ['FOR_EMPRESA', 'FOR_PESSOA'])
+    finally:
+        sessao.fechar()
+    assert [i for (i,), l in pessoas.items() if l['PES_CNPJ_CPF'] == cpf] == [base + 1]
+    assert [i for (i,), l in pessoas.items() if l['PES_CNPJ_CPF'] == cnpj] == [base + 2]
+    p = pessoas[(base + 1,)]
+    assert p['PES_CLIENTE'] == 'S' and (1, base + 1) in clientes
+    # o que o usuário preencheu fica; o vazio é preenchido com o Autosys
+    assert (p['PES_RSOCIAL_NOME'], p['PES_TELEFONE']) == ('CLIENTE DIGITADO', '(00) 0000-0000')
+    assert p['PES_ENDERECO'] == k['ENDERECO'] and p['PES_CODIGO_INTERNO'] is None
+    p = pessoas[(base + 2,)]
+    assert p['PES_FORNECEDOR'] == 'S' and (1, base + 2) in fornecedores
+    assert p['PES_RSOCIAL_NOME'] == 'FORNECEDOR DIGITADO' and p['PES_ENDERECO'] == f['ENDERECO']
+    # 3 do banco limpo + 2 à mão + fornecedores e clientes novos (menos os ligados às pessoas à mão)
+    assert len(pessoas) == 3 + 2 + (405 - 1) + (1382 - 50 - 1)
