@@ -43,10 +43,10 @@ def _como_decimal(v: Any) -> Decimal | None:
 
 def igual(a: Any, b: Any) -> bool:
     """Compara valores de origem e destino. Número x texto é diferente."""
-    if isinstance(a, (bytes, bytearray)) and isinstance(b, (bytes, bytearray)):
-        return bytes(a) == bytes(b)
     if vazio(a) or vazio(b):
         return vazio(a) and vazio(b)
+    if isinstance(a, (bytes, bytearray)) and isinstance(b, (bytes, bytearray)):
+        return bytes(a) == bytes(b)
     if isinstance(a, (bytes, bytearray)):
         a = decodificar(a)
     if isinstance(b, (bytes, bytearray)):

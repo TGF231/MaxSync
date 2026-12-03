@@ -24,3 +24,8 @@ def test_igual_bytes_exato():
     assert not igual(b'ab', b'ab ') and not igual(b'ab\n', b'ab')
     assert igual(b'a\x81b', 'a\x81b') and not igual(b'a\x81b', 'a\x8db')
     assert igual(None, b'  ') and igual(b'', None)
+
+
+def test_igual_bytes_vazios():
+    assert igual(b'', b'  ') and igual(b'  ', None)
+    assert not igual(b'a\x81', b'a\x8d')
