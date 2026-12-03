@@ -22,7 +22,7 @@ from .destino import Sessao
 from .estado import Estado, Lote
 from .mapeamento import Entidade, Preset
 from .origem.dbf import OrigemDbf
-from .valores import igual
+from .valores import canonico, igual
 
 _FORMATO_MARCA = '%Y%m%d%H%M%S'
 _MARCA_VALIDA = re.compile(r'\d{14}')
@@ -83,6 +83,10 @@ def _texto_chave(chave: tuple) -> str:
 def _sugerido(chave: tuple) -> int | None:
     v = chave[0] if len(chave) == 1 else None
     return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _canonica(chave: tuple) -> tuple:
+    return tuple(canonico(v) for v in chave)
 
 
 def _ids_do_ciclo(ctx: Contexto, tipo: str, desejados: dict[tuple, dict], tabela: str,
@@ -183,32 +187,39 @@ def _gravar_listas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict[tup
         if dono_id is None:
             ctx.aviso(f'Dono {_texto_chave(dono)} de {ent.nome} sem cadastro no UpSystem: lista não sincronizada')
             continue
-        atuais = sessao.ler(tabela, ent.chave_destino, colunas, {col_dono: dono_id})
-        meus = {p for p in proprios if p[0] == dono_id}
+        # chaves comparadas na forma canônica (padding de CHAR, Decimal do driver); o que vai
+        # para atualizar/excluir é a chave como o banco a tem
+        atuais = {_canonica(k): (k, linha) for k, linha in
+                  sessao.ler(tabela, ent.chave_destino, colunas, {col_dono: dono_id}).items()}
+        dono_c = canonico(dono_id)
+        meus = {_canonica(p): p for p in proprios if canonico(p[0]) == dono_c}
+        desejados_c = set()
         for item, desejado in itens.items():
             chave = (dono_id, *item)
             if len(chave) != len(ent.chave_destino):
                 raise ValueError(f'Item {_texto_chave(item)} de "{ent.nome}" não corresponde às colunas '
                                  f'{", ".join(ent.chave_destino[1:])}.')
+            chave_c = _canonica(chave)
+            desejados_c.add(chave_c)
             chave_dest = dict(zip(ent.chave_destino, chave))
-            atual = atuais.get(chave)
+            chave_banco, atual = atuais.get(chave_c, (chave, None))
             gravar = decidir(ent.campos, {**desejado, **chave_dest}, atual)
             if atual is None:
                 sessao.inserir(tabela, {**gravar, **chave_dest})
                 res.inseridos += 1
             elif gravar:
-                sessao.atualizar(tabela, chave_dest, gravar)
+                sessao.atualizar(tabela, dict(zip(ent.chave_destino, chave_banco)), gravar)
                 res.atualizados += 1
-            if chave not in meus:
+            if chave_c not in meus:
                 lote.incluir_proprio(ent.nome, chave)  # item igual ao desejado é assumido
             for campo, depois in gravar.items():
                 lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
             res.campos += len(gravar)
-        for chave in meus:
-            if chave[1:] in itens:
+        for chave_c, chave in meus.items():
+            if chave_c in desejados_c:
                 continue
-            if chave in atuais:
-                sessao.excluir(tabela, dict(zip(ent.chave_destino, chave)))
+            if chave_c in atuais:
+                sessao.excluir(tabela, dict(zip(ent.chave_destino, atuais[chave_c][0])))
                 lote.alteracao(tabela, chave, '<item>', _texto_chave(chave[1:]), None)
                 res.excluidos += 1
             # apagado pelo usuário: deixa de ser próprio, para que o mesmo item incluído

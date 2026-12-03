@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -202,3 +203,34 @@ def test_lista_sem_desejados_nao_implementada(amb, monkeypatch):
     amb.gravar([_reg(1, '789A')])
     with pytest.raises(NotImplementedError, match='desejados'):
         amb.ciclo()
+
+
+def test_chave_com_padding_no_destino_casa_com_desejada(amb):
+    amb.gravar([_reg(1, '789A')])
+    amb.ciclo('produtos')
+    amb.usuario_inclui(1, '789A  ', principal='S')  # CHAR com padding, como o driver devolve
+    r = amb.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados, r.excluidos) == (0, 0, 0)
+    assert amb.sessao.comandos == []
+    assert amb.estado.proprios('codigos') == {(1, '789A')}
+    amb.gravar([_reg(1, '', dt='20261203100000')])
+    r = amb.ciclo()
+    assert r.erro is None and r.excluidos == 1
+    # o WHERE usa o valor que o banco tem
+    assert amb.sessao.comandos == [('excluir', BARRAS, {'ID_PRODUTO': 1, 'PBAR_CODIGO': '789A  '})]
+    assert amb.codigos() == [] and amb.estado.proprios('codigos') == set()
+
+
+def test_chave_decimal_no_destino_casa_com_inteiro(amb):
+    amb.gravar([_reg(1, '789A', '789B')])
+    amb.sincronizar()
+    # o driver devolve a coluna do dono como Decimal
+    for linha in amb.sessao.tabelas[BARRAS]:
+        linha['ID_PRODUTO'] = Decimal('1')
+    amb.sessao.commit()
+    amb.sessao.comandos.clear()
+    amb.gravar([_reg(1, '789A', '', dt='20261203100000')])
+    r = amb.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados, r.excluidos) == (0, 0, 1)
+    assert amb.sessao.comandos == [('excluir', BARRAS, {'ID_PRODUTO': Decimal('1'), 'PBAR_CODIGO': '789B'})]
+    assert amb.estado.proprios('codigos') == {(1, '789A')}

@@ -41,6 +41,24 @@ def _como_decimal(v: Any) -> Decimal | None:
         return None
 
 
+def canonico(v: Any) -> Any:
+    """Forma canônica para comparar chaves (ex.: em dicionários), coerente com `igual`:
+    vazio → None, bytes → texto, texto sem espaços à direita, número integral → int,
+    demais números → Decimal normalizado. Número e texto continuam diferentes."""
+    if vazio(v):
+        return None
+    if isinstance(v, (bytes, bytearray)):
+        v = decodificar(v)
+    n = _como_decimal(v)
+    if n is not None:
+        if not n.is_finite():
+            return n
+        return int(n) if n == n.to_integral_value() else n.normalize()
+    if isinstance(v, str):
+        return v.rstrip()
+    return v
+
+
 def igual(a: Any, b: Any) -> bool:
     """Compara valores de origem e destino. Número x texto é diferente."""
     if vazio(a) or vazio(b):

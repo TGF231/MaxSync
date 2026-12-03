@@ -29,3 +29,15 @@ def test_igual_bytes_exato():
 def test_igual_bytes_vazios():
     assert igual(b'', b'  ') and igual(b'  ', None)
     assert not igual(b'a\x81', b'a\x8d')
+
+
+def test_canonico_segue_igual():
+    from decimal import Decimal
+    from sincronizador.motor.valores import canonico
+    assert canonico('789A   ') == canonico('789A') == '789A'
+    assert canonico(Decimal('35')) == canonico(35) == canonico(35.0) == 35
+    assert canonico(Decimal('1.50')) == canonico(1.5) and canonico(1.5) != canonico(2)
+    assert canonico(b'ABC ') == 'ABC'
+    assert canonico('') is canonico('   ') is canonico(None) is None
+    assert canonico(35) != canonico('35')  # número x texto é diferente, como em igual()
+    assert canonico(True) is True
