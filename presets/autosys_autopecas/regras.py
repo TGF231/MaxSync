@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 from sincronizador.motor import contexto
 from sincronizador.motor.ciclo import campos_lidos_padrao, desejados_padrao
-from sincronizador.motor.valores import canonico, vazio
+from sincronizador.motor.valores import canonico, decodificar, vazio
 
 _CAMPOS_ENDERECO = ['CODIGO', 'LOCALIZA', 'DT_UPGRADE']
 _ENDERECO_PESSOA = ['ENDERECO', 'NUM_END', 'COMPLEMENT', 'BAIRRO', 'CIDADE', 'UF', 'CID_IBGE', 'CEP', 'TELEFONE',
@@ -1052,3 +1052,146 @@ def depois_das_listas(ent, ctx, sessao) -> list[str]:
         avisos.append('Código de barras igual ao código interno de outro produto mantido (não cabe na referência): '
                       + ', '.join(sem_espaco))
     return avisos
+
+
+# ---------------------------------------------------------------- adotar um banco já migrado
+# Porta de `Banco.chaves` e do começo de `main` em `migrador/atualizacao/gerar_atualizacao.py`, com as chaves que as
+# entidades deste preset usam. Só lê o destino e os DBFs.
+_MARCA_SUPLENTE = re.compile(r'Suplente do produto \(Autosys\): (\d+)')
+_MARCA_CLIENTE = re.compile(r'Código cliente Autosys: (\d+)')
+
+
+def _texto(v) -> str:
+    """Texto do banco (BLOB binário em cp1252 chega em bytes), sem espaços nas pontas."""
+    return (decodificar(v) if isinstance(v, (bytes, bytearray)) else str(v or '')).strip()
+
+
+def _identificar_produtos(sessao, estoque: dict, par: dict) -> dict[int, tuple[tuple, int | None]]:
+    """PRD_ID -> (identidade, PRD_GRUPO). Marca de suplente na observação: ('S', 1ª parte da referência), o código
+    que o migrador deu ao suplente (o PRD_CODIGO pode ter virado 'S<ID>'); senão PRD_CODIGO só com dígitos que existe
+    no ESTOQUE: (CODIGO,), mesmo com PRD_ID ≠ código (produto que entrou por uma atualização). O resto foi
+    cadastrado à mão e fica sem identidade."""
+    linhas = sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_CODIGO', 'PRD_REFERENCIA', 'PRD_OBSERVACAO',
+                                                                  'PRD_GRUPO'], {'PRD_EMPRESA': par['empresa']})
+    saida: dict[int, tuple[tuple, int | None]] = {}
+    for k, l in sorted(linhas.items(), key=lambda item: item[0][-1]):
+        pid, codigo = int(k[-1]), _texto(l['PRD_CODIGO'])
+        if _MARCA_SUPLENTE.search(_texto(l['PRD_OBSERVACAO'])):
+            partes = _partes(_texto(l['PRD_REFERENCIA']), par['separador_referencia'])
+            if partes and partes[0]:
+                saida[pid] = (('S', partes[0]), l['PRD_GRUPO'])
+        elif codigo.isdigit() and int(codigo) in estoque:
+            saida[pid] = ((int(codigo),), l['PRD_GRUPO'])
+    return saida
+
+
+def _identificar_pessoas(sessao, origem, par: dict) -> list[tuple[str, tuple, int]]:
+    """Fornecedor: PES_FORNECEDOR='S' com PES_CODIGO_INTERNO numérico que existe no FORNECED. Cliente: a marca
+    'Código cliente Autosys' na observação de TB_CLIENTE da empresa, com o ID = CLI_PESSOA. O cliente na mesma
+    pessoa de um fornecedor foi unido a ele pelo migrador: vai também para `clientes_unidos` (só preenche o
+    vazio, como no ciclo). A pessoa 1 (consumidor final) nunca é ligada."""
+    forneced = {r['CODIGO'] for r in origem.ler('FORNECED', campos=['CODIGO'])}
+    saida: list[tuple[str, tuple, int]] = []
+    pessoas_fornecedor: set[int] = set()
+    linhas = sessao.ler('TB_PESSOA', ['PES_ID'], ['PES_CODIGO_INTERNO'], {'PES_FORNECEDOR': 'S'})
+    for (pid,), l in sorted(linhas.items()):
+        codigo = _texto(l['PES_CODIGO_INTERNO'])
+        if pid != 1 and codigo.isdigit() and int(codigo) in forneced:
+            saida.append(('fornecedores', (int(codigo),), pid))
+            pessoas_fornecedor.add(pid)
+    linhas = sessao.ler('TB_CLIENTE', ['CLI_EMPRESA', 'CLI_PESSOA'], ['CLI_OBSERVACAO'],
+                        {'CLI_EMPRESA': par['empresa']})
+    for (_, pid), l in sorted(linhas.items(), key=lambda item: item[0][-1]):
+        m = _MARCA_CLIENTE.search(_texto(l['CLI_OBSERVACAO']))
+        if m and pid != 1:
+            saida.append(('clientes', (int(m[1]),), pid))
+            if pid in pessoas_fornecedor:
+                saida.append(('clientes_unidos', (int(m[1]),), pid))
+    return saida
+
+
+def _identificar_marcas(sessao, origem, estoque: dict, par: dict) -> list[tuple[str, tuple, int]]:
+    """Descrição de MARCAS.DBF: (ID_MARCA,); descrição repetida lá: a de ID_MARCA = PMAR_ID, senão a menor.
+    Descrição que só o texto MARCA do ESTOQUE tem: ('T', texto), a chave de `ctx.garantir` (ex.: CIAMEDE)."""
+    por_descricao: dict = {}
+    for r in origem.ler('MARCAS', campos=['ID_MARCA', 'DESCRICAO']):
+        por_descricao.setdefault(canonico(r['DESCRICAO']), set()).add(r['ID_MARCA'])
+    textos = {canonico(p['MARCA']): p['MARCA'] for p in estoque.values() if not vazio(p['MARCA'])}
+    linhas = sessao.ler('TB_PROD_MARCA', ['PMAR_EMPRESA', 'PMAR_ID'], ['PMAR_DESCRICAO'],
+                        {'PMAR_EMPRESA': par['empresa']})
+    saida = []
+    for k, l in sorted(linhas.items(), key=lambda item: item[0][-1]):
+        pmar_id, descricao = int(k[-1]), canonico(_texto(l['PMAR_DESCRICAO']))
+        candidatos = por_descricao.get(descricao)
+        if candidatos:
+            saida.append(('marcas', (pmar_id if pmar_id in candidatos else min(candidatos),), pmar_id))
+        elif descricao in textos:
+            saida.append(('marcas', ('T', textos[descricao]), pmar_id))
+    return saida
+
+
+def _identificar_grupos(sessao, origem, estoque: dict, produtos: dict[int, tuple[tuple, int | None]], par: dict,
+                        avisos: list[str]) -> list[tuple[str, tuple, int]]:
+    """Descrição de GRUPOS.DBF: (CODIGO,). Código repetido em GRUPOS.DBF ('001'): o grupo que mais produtos
+    migrados com esse ESTOQUE.GRUPO usam; os grupos com a descrição das linhas repetidas que nenhum código tomou
+    ficam sem identidade (aviso). Descrição de mais de um código (VALVULA): decide o grupo que os produtos de cada
+    código usam. `produtos`: PRD_ID -> (identidade, PRD_GRUPO)."""
+    linhas = sessao.ler('TB_PROD_GRUPO', ['PGRU_EMPRESA', 'PGRU_ID'], ['PGRU_DESCRICAO'],
+                        {'PGRU_EMPRESA': par['empresa']})
+    grupos = {int(k[-1]): canonico(_texto(l['PGRU_DESCRICAO'])) for k, l in linhas.items()}
+    registros = list(origem.ler('GRUPOS', campos=['CODIGO', 'DESCRICAO']))
+    vezes = collections.Counter(r['CODIGO'] for r in registros)
+    descricao = {r['CODIGO']: canonico(r['DESCRICAO']) for r in registros if vezes[r['CODIGO']] == 1}
+    # votos: grupo do UpSystem de cada produto do Autosys identificado, pelo ESTOQUE.GRUPO
+    votos: dict = collections.defaultdict(collections.Counter)
+    for ident, grupo in produtos.values():
+        if len(ident) == 1 and grupo is not None and int(grupo) in grupos:
+            votos[estoque[ident[0]]['GRUPO']][int(grupo)] += 1
+
+    def mais_usado(codigo, candidatos) -> int | None:
+        contados = [(-votos[codigo][i], i) for i in candidatos if votos[codigo][i]]
+        return min(contados)[1] if contados else None
+
+    saida, tomados = [], set()
+    repetidos = {c: mais_usado(c, grupos) for c in sorted(c for c, n in vezes.items() if n > 1)}
+    for codigo, escolhido in repetidos.items():
+        if escolhido is not None:
+            saida.append(('grupos', (codigo,), escolhido))
+            tomados.add(escolhido)
+    for codigo in sorted(descricao):
+        candidatos = sorted(i for i, d in grupos.items() if d == descricao[codigo])
+        livres = [i for i in candidatos if i not in tomados] or candidatos
+        if not livres:
+            continue
+        escolhido = livres[0] if len(livres) == 1 else (mais_usado(codigo, livres) or livres[0])
+        saida.append(('grupos', (codigo,), escolhido))
+        tomados.add(escolhido)
+    for codigo, escolhido in repetidos.items():
+        descricoes = {canonico(r['DESCRICAO']) for r in registros if r['CODIGO'] == codigo}
+        sem = sorted(i for i, d in grupos.items() if d in descricoes and i not in tomados)
+        texto = (f'ligado ao grupo {escolhido}, o que mais produtos migrados usam' if escolhido is not None
+                 else 'nenhum produto migrado o usa, fica sem identidade')
+        if sem:
+            texto += f'; grupos {", ".join(map(str, sem))} com a mesma descrição ficam sem identidade'
+        avisos.append(f'grupo {codigo}: código repetido em GRUPOS.DBF; {texto}')
+    return saida
+
+
+def _identificar_enderecos(sessao, par: dict) -> list[tuple[str, tuple, int]]:
+    """TB_ENDERECO_ESTOQUE do local: (END_DESCRICAO,), o texto de LOCALIZA."""
+    linhas = sessao.ler('TB_ENDERECO_ESTOQUE', ['END_ID'], ['END_DESCRICAO'], {'END_LOCAL': par['local']})
+    return [('enderecos', (texto,), end_id) for (end_id,), l in sorted(linhas.items())
+            if (texto := _texto(l['END_DESCRICAO']))]
+
+
+def identificar(sessao, origem, parametros: dict, avisos: list[str] | None = None) -> list[tuple[str, tuple, int]]:
+    """(tipo, chave, id) de cada cadastro do Autosys que o banco já tem, nas chaves que as entidades usam. Uma
+    identidade pode vir com mais de um ID (`adotar` fica com o menor). Unidades usam chave natural: nada a ligar."""
+    avisos = [] if avisos is None else avisos
+    estoque = {r['CODIGO']: r for r in origem.ler('ESTOQUE', campos=['CODIGO', 'GRUPO', 'MARCA'])}
+    produtos = _identificar_produtos(sessao, estoque, parametros)
+    return ([('produtos', ident, pid) for pid, (ident, _) in produtos.items()]
+            + _identificar_pessoas(sessao, origem, parametros)
+            + _identificar_marcas(sessao, origem, estoque, parametros)
+            + _identificar_grupos(sessao, origem, estoque, produtos, parametros, avisos)
+            + _identificar_enderecos(sessao, parametros))

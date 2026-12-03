@@ -7,6 +7,8 @@ import pytest
 
 GBAK = 'C:/Program Files/Firebird/Firebird_5_0/gbak.exe'
 BANCO_ORIGEM = r'C:\UpSystem\Dados\DADOS_LIMPO.FDB'
+# banco já migrado: só o gbak o lê (backup), nunca é aberto de outra forma
+BANCO_MIGRADO = r'C:\Users\User\Desktop\99-MIGRACAO\99.01-EM ANDAMENTO\MIRANTE\DADOS - Copia.FDB'
 SERVICO = 'localhost/3050:service_mgr'
 PASTA_DADOS = Path(r'C:\UpSystem\Dados')
 
@@ -32,8 +34,8 @@ def _gbak(env, *args):
         raise RuntimeError(f'gbak falhou ({r.returncode}): {(r.stdout + r.stderr)[-800:]}')
 
 
-def _copia_banco():
-    """Cópia gbak de DADOS_LIMPO.FDB, apagada no fim. Gera o dict de conexão."""
+def _copia_banco(origem: str = BANCO_ORIGEM):
+    """Cópia gbak de `origem` (por padrão DADOS_LIMPO.FDB), apagada no fim. Gera o dict de conexão."""
     usuario, senha = _credencial()
     if not (usuario and senha):
         pytest.skip('SINC_FB_USUARIO/SINC_FB_SENHA ausentes')
@@ -44,7 +46,7 @@ def _copia_banco():
     env = dict(os.environ, ISC_USER=usuario, ISC_PASSWORD=senha)
     try:
         # via service manager: caminhos são do servidor
-        _gbak(env, '-b', '-g', '-se', SERVICO, BANCO_ORIGEM, str(fbk))
+        _gbak(env, '-b', '-g', '-se', SERVICO, origem, str(fbk))
         _gbak(env, '-c', '-se', SERVICO, str(fbk), str(fdb))
         yield {'servidor': 'localhost', 'porta': 3050, 'banco': str(fdb),
                'usuario': usuario, 'senha': senha}
@@ -84,3 +86,11 @@ def banco_proprio():
 def banco_produtos():
     """Outra cópia gbak de DADOS_LIMPO.FDB só deste módulo, para a carga de produtos (com estado próprio)."""
     yield from _copia_banco()
+
+
+@pytest.fixture
+def banco_copia():
+    """Cópia gbak do banco já migrado (MIRANTE, DADOS - Copia.FDB) só deste teste."""
+    if not Path(BANCO_MIGRADO).is_file():
+        pytest.skip(f'banco migrado ausente: {BANCO_MIGRADO}')
+    yield from _copia_banco(BANCO_MIGRADO)
