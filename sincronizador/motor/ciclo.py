@@ -5,6 +5,10 @@ partir da marca menos a margem · compara com o espelho → `alterados` · `dese
 preset · para cada linha desejada, lê a atual pelo ID e grava só o que `decidir()` mandar ·
 `commit` do destino e só então `estado.aplicar(lote)` (marca, assinatura, espelho, ids,
 histórico). Simulação e erro desfazem o destino e não aplicam o lote.
+
+Lista (`tipo='lista'`): a mesma leitura; `desejados()` devolve `{dono: {item: linha}}` e, para
+cada dono afetado, inclui o item desejado ausente, remove só o item próprio (incluído pelo motor)
+que deixou de ser desejado e nunca mexe no item do usuário. Ao fim, `regras.depois_das_listas`.
 """
 import re
 from dataclasses import dataclass, field
@@ -15,7 +19,7 @@ from .contexto import Contexto
 from .conversoes import converter
 from .decisao import decidir
 from .destino import Sessao
-from .estado import Estado
+from .estado import Estado, Lote
 from .mapeamento import Entidade, Preset
 from .origem.dbf import OrigemDbf
 from .valores import igual
@@ -31,6 +35,7 @@ class Resultado:
     alterados_origem: int = 0
     inseridos: int = 0
     atualizados: int = 0
+    excluidos: int = 0
     campos: int = 0
     avisos: list[str] = field(default_factory=list)
     erro: str | None = None
@@ -91,17 +96,142 @@ def _ids_do_ciclo(ctx: Contexto, tipo: str, desejados: dict[tuple, dict], tabela
     return {chave: ctx.id(tipo, chave, _sugerido(chave), tabela, col_id) for chave in desejados}
 
 
+@dataclass
+class _Leitura:
+    """O que o ciclo leu da origem: registros, valores de `campos_lidos`, chaves alteradas e marca."""
+    registros: dict[tuple, dict]
+    lidos: dict[tuple, dict]
+    alterados: set[tuple]
+    marca: str | None
+
+
+def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, completa: bool,
+                margem_s: int) -> _Leitura:
+    """Lê a partir da marca (menos a margem) e compara com o espelho para achar os alterados."""
+    nomes = regras.campos_lidos(ent) if hasattr(regras, 'campos_lidos') else campos_lidos_padrao(ent)
+    nomes = [n.upper() for n in nomes]
+    desde = None if completa else _desde(estado.marca(ent.nome), margem_s)
+    chave_origem = [k.upper() for k in ent.chave_origem]
+    alteracao = ent.campo_alteracao.upper() if ent.campo_alteracao else None
+
+    registros: dict[tuple, dict] = {}
+    lidos: dict[tuple, dict] = {}
+    marca: str | None = None
+    for reg in origem.ler(ent.tabela_origem, ent.campo_alteracao, desde, campos=nomes):
+        chave = tuple(reg[k] for k in chave_origem)
+        registros[chave] = reg
+        lidos[chave] = {n: reg[n] for n in nomes}
+        valor = reg.get(alteracao) if alteracao else None
+        if isinstance(valor, str) and _MARCA_VALIDA.fullmatch(valor) and (marca is None or valor > marca):
+            marca = valor
+
+    if completa:
+        alterados = set(registros)
+    else:
+        espelho = estado.espelho(ent.nome)
+        alterados = {k for k, v in lidos.items()
+                     if k not in espelho or any(not igual(v[n], espelho[k].get(n)) for n in nomes)}
+    return _Leitura(registros, lidos, alterados, marca)
+
+
+def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict], sessao: Sessao,
+                     lote: Lote, res: Resultado) -> None:
+    """Para cada linha desejada, lê a atual pelo ID e grava só o que `decidir()` mandar."""
+    tabela = ent.tabela_destino
+    col_id = ent.chave_destino[-1]
+    colunas = [c.destino for c in ent.campos if c.ligado]
+    ids = _ids_do_ciclo(ctx, ent.nome, desejados, tabela, col_id)
+    for chave, desejado in desejados.items():
+        linha = dict(desejado)
+        id_estado = ctx.id_conhecido(ent.nome, chave)
+        linha[col_id] = ids[chave]
+        faltam = [c for c in ent.chave_destino if c not in linha]
+        if faltam:
+            raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} sem a coluna da chave '
+                             f'{", ".join(faltam)}.')
+        chave_dest = {c: linha[c] for c in ent.chave_destino}
+        atuais = sessao.ler(tabela, ent.chave_destino, colunas, chave_dest)
+        atual = next(iter(atuais.values()), None)
+        if atual is None and id_estado is not None:
+            ctx.aviso(f'Registro {_texto_chave(chave)} apagado no UpSystem: não recriado')
+            continue
+        gravar = decidir(ent.campos, linha, atual)
+        if atual is None:
+            sessao.inserir(tabela, {**gravar, **chave_dest})
+            res.inseridos += 1
+        elif gravar:
+            sessao.atualizar(tabela, chave_dest, gravar)
+            res.atualizados += 1
+        else:
+            continue
+        for campo, depois in gravar.items():
+            lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
+        res.campos += len(gravar)
+
+
+def _gravar_listas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict[tuple, dict]], sessao: Sessao,
+                   estado: Estado, lote: Lote, res: Resultado) -> None:
+    """Para cada dono afetado: inclui o item desejado ausente, remove o próprio que deixou de ser
+    desejado e nunca mexe no item que não é próprio (incluído pelo usuário)."""
+    pai = ent.depende_de[0]
+    tabela = ent.tabela_destino
+    col_dono = ent.chave_destino[0]
+    colunas = [c.destino for c in ent.campos if c.ligado]
+    proprios = estado.proprios(ent.nome)
+    for dono, itens in desejados.items():
+        dono_id = ctx.id_conhecido(pai, dono)
+        if dono_id is None:
+            ctx.aviso(f'Dono {_texto_chave(dono)} de {ent.nome} sem cadastro no UpSystem: lista não sincronizada')
+            continue
+        atuais = sessao.ler(tabela, ent.chave_destino, colunas, {col_dono: dono_id})
+        meus = {p for p in proprios if p[0] == dono_id}
+        for item, desejado in itens.items():
+            chave = (dono_id, *item)
+            if len(chave) != len(ent.chave_destino):
+                raise ValueError(f'Item {_texto_chave(item)} de "{ent.nome}" não corresponde às colunas '
+                                 f'{", ".join(ent.chave_destino[1:])}.')
+            chave_dest = dict(zip(ent.chave_destino, chave))
+            atual = atuais.get(chave)
+            gravar = decidir(ent.campos, {**desejado, **chave_dest}, atual)
+            if atual is None:
+                sessao.inserir(tabela, {**gravar, **chave_dest})
+                res.inseridos += 1
+            elif gravar:
+                sessao.atualizar(tabela, chave_dest, gravar)
+                res.atualizados += 1
+            if chave not in meus:
+                lote.incluir_proprio(ent.nome, chave)  # item igual ao desejado é assumido
+            for campo, depois in gravar.items():
+                lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
+            res.campos += len(gravar)
+        for chave in meus:
+            if chave[1:] in itens:
+                continue
+            if chave in atuais:
+                sessao.excluir(tabela, dict(zip(ent.chave_destino, chave)))
+                lote.alteracao(tabela, chave, '<item>', _texto_chave(chave[1:]), None)
+                res.excluidos += 1
+            # apagado pelo usuário: deixa de ser próprio, para que o mesmo item incluído
+            # depois por ele não seja tomado como nosso
+            lote.remover_proprio(ent.nome, chave)
+
+
 def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: Sessao, estado: Estado,
                          simular: bool = False, completa: bool = False, margem_s: int = 120,
                          ciclo: str | None = None) -> Resultado:
     ent = preset.entidades[nome]
-    if ent.tipo != 'cadastro':
-        raise NotImplementedError(f'Entidade "{nome}" do tipo "{ent.tipo}": só cadastros são sincronizados aqui.')
+    regras = preset.regras
+    if ent.tipo not in ('cadastro', 'lista'):
+        raise NotImplementedError(f'Entidade "{nome}" do tipo "{ent.tipo}": só cadastros e listas são '
+                                  'sincronizados aqui.')
     if not isinstance(ent.tabela_destino, str):
         raise NotImplementedError(f'Entidade "{nome}" com várias tabelas de destino ainda não é suportada.')
+    lista = ent.tipo == 'lista'
+    if lista and not hasattr(regras, 'desejados'):
+        raise NotImplementedError(f'Lista "{nome}" sem desejados() nas regras do preset: não há padrão '
+                                  'para listas.')
 
     res = Resultado(nome, simulado=simular)
-    regras = preset.regras
     gravado = False  # destino já com commit
     try:
         assinatura = origem.assinatura(ent.tabela_origem)
@@ -109,78 +239,29 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             return res
         lote = estado.novo_lote(nome)
         lote.ciclo = ciclo or datetime.now().isoformat(timespec='seconds')
-        lidos_campos = (regras.campos_lidos(ent) if hasattr(regras, 'campos_lidos')
-                        else campos_lidos_padrao(ent))
-        lidos_campos = [n.upper() for n in lidos_campos]
-        marca_antiga = estado.marca(nome)
-        desde = None if completa else _desde(marca_antiga, margem_s)
-        chave_origem = [k.upper() for k in ent.chave_origem]
+        leitura = _ler_origem(ent, regras, origem, estado, completa, margem_s)
+        res.lidos = len(leitura.registros)
+        res.alterados_origem = len(leitura.alterados)
 
-        registros: dict[tuple, dict] = {}
-        lidos: dict[tuple, dict] = {}
-        marca_nova: str | None = None
-        alteracao = ent.campo_alteracao.upper() if ent.campo_alteracao else None
-        for reg in origem.ler(ent.tabela_origem, ent.campo_alteracao, desde, campos=lidos_campos):
-            chave = tuple(reg[k] for k in chave_origem)
-            registros[chave] = reg
-            lidos[chave] = {n: reg[n] for n in lidos_campos}
-            valor = reg.get(alteracao) if alteracao else None
-            if isinstance(valor, str) and _MARCA_VALIDA.fullmatch(valor) and (marca_nova is None or valor > marca_nova):
-                marca_nova = valor
-        res.lidos = len(registros)
-
-        espelho = estado.espelho(nome)
-        if completa:
-            alterados = set(registros)
-        else:
-            alterados = {k for k, v in lidos.items()
-                         if k not in espelho or any(not igual(v[n], espelho[k].get(n)) for n in lidos_campos)}
-        res.alterados_origem = len(alterados)
-
-        ctx = Contexto(origem, sessao, preset.parametros, estado, lote, nome, registros, lidos)
+        ctx = Contexto(origem, sessao, preset.parametros, estado, lote, nome, leitura.registros, leitura.lidos)
         res.avisos = ctx.avisos
         if hasattr(regras, 'desejados'):
-            desejados = regras.desejados(ent, ctx, alterados)
+            desejados = regras.desejados(ent, ctx, leitura.alterados)
         else:
-            desejados = desejados_padrao(ent, ctx, alterados, regras)
+            desejados = desejados_padrao(ent, ctx, leitura.alterados, regras)
 
-        tabela = ent.tabela_destino
-        col_id = ent.chave_destino[-1]
-        ligados = [c for c in ent.campos if c.ligado]
-        colunas = [c.destino for c in ligados]
-        ids = _ids_do_ciclo(ctx, nome, desejados, tabela, col_id)
-        for chave, desejado in desejados.items():
-            linha = dict(desejado)
-            id_estado = ctx.id_conhecido(nome, chave)
-            linha[col_id] = ids[chave]
-            faltam = [c for c in ent.chave_destino if c not in linha]
-            if faltam:
-                raise ValueError(f'Linha desejada de "{nome}" {_texto_chave(chave)} sem a coluna da chave '
-                                 f'{", ".join(faltam)}.')
-            chave_dest = {c: linha[c] for c in ent.chave_destino}
-            atuais = sessao.ler(tabela, ent.chave_destino, colunas, chave_dest)
-            atual = next(iter(atuais.values()), None)
-            if atual is None and id_estado is not None:
-                ctx.aviso(f'Registro {_texto_chave(chave)} apagado no UpSystem: não recriado')
-                continue
-            gravar = decidir(ent.campos, linha, atual)
-            if atual is None:
-                sessao.inserir(tabela, {**gravar, **chave_dest})
-                res.inseridos += 1
-            elif gravar:
-                sessao.atualizar(tabela, chave_dest, gravar)
-                res.atualizados += 1
-            else:
-                continue
-            for campo, depois in gravar.items():
-                lote.alteracao(tabela, chave, campo, None if atual is None else atual.get(campo), depois)
-            res.campos += len(gravar)
+        if lista:
+            _gravar_listas(ent, ctx, desejados, sessao, estado, lote, res)
+            if hasattr(regras, 'depois_das_listas'):
+                ctx.avisos.extend(regras.depois_das_listas(ctx, sessao) or [])
+        else:
+            _gravar_cadastro(ent, ctx, desejados, sessao, lote, res)
 
-        for chave, valores in lidos.items():
+        for chave, valores in leitura.lidos.items():
             lote.espelhar(chave, valores)
         lote.assinatura = assinatura
-        if marca_nova is not None:
-            lote.marca = marca_nova
+        if leitura.marca is not None:
+            lote.marca = leitura.marca
 
         if simular:
             sessao.rollback()
@@ -199,5 +280,5 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             sessao.rollback()
         finally:
             res.erro = motivo
-            res.inseridos = res.atualizados = res.campos = 0
+            res.inseridos = res.atualizados = res.excluidos = res.campos = 0
     return res

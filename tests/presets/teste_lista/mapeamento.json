@@ -1,0 +1,26 @@
+{
+  "produtos": {
+    "tabela_origem": "PRODUTOS",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PRODUTO",
+    "chave_destino": ["ID_PRODUTO"],
+    "depende_de": [],
+    "tipo": "cadastro",
+    "campos": [
+      {"destino": "PROD_DESCRICAO", "origem": "DESCRICAO", "conversao": "texto", "regra": "origem_prevalece"}
+    ]
+  },
+  "codigos": {
+    "tabela_origem": "PRODUTOS",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PROD_BARRAS",
+    "chave_destino": ["ID_PRODUTO", "PBAR_CODIGO"],
+    "depende_de": ["produtos"],
+    "tipo": "lista",
+    "campos": [
+      {"destino": "PBAR_PRINCIPAL", "origem": null, "conversao": "texto", "regra": "origem_prevalece"}
+    ]
+  }
+}
