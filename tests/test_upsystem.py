@@ -1,6 +1,6 @@
 import pytest
 
-from sincronizador.motor.destino.memoria import SessaoMemoria
+from sincronizador.motor.destino.memoria import ChaveDuplicadaError, SessaoMemoria
 from sincronizador.motor.destino.upsystem import UpSystem
 
 
@@ -39,7 +39,7 @@ def test_upsystem_ida_e_volta(sessao):
     sessao.inserir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': codigo,
                                      'PMAR_DESCRICAO': nome})
     lido = sessao.ler('TB_PROD_MARCA', ['PMAR_EMPRESA', 'PMAR_ID'],
-                      onde='PMAR_ID = %d' % codigo)
+                      filtro={'PMAR_ID': codigo})
     assert lido[(1, codigo)]['PMAR_DESCRICAO'] == nome
     sessao.atualizar('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': codigo},
                      {'PMAR_DESCRICAO': 'OUTRO'})
@@ -47,6 +47,48 @@ def test_upsystem_ida_e_volta(sessao):
                       ['PMAR_DESCRICAO'])[(1, codigo)]['PMAR_DESCRICAO'] == 'OUTRO'
     sessao.rollback()
     assert (1, codigo) not in sessao.ler('TB_PROD_MARCA', ['PMAR_EMPRESA', 'PMAR_ID'])
+
+
+@pytest.mark.integracao
+def test_texto_com_aspas_e_ponto_e_virgula_volta_igual(sessao):
+    nome = "O'BRIEN; DROP TABLE TB_PROD_MARCA; --"
+    codigo = sessao.maior('TB_PROD_MARCA', 'PMAR_ID') + 1
+    sessao.inserir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': codigo,
+                                     'PMAR_DESCRICAO': nome})
+    lido = sessao.ler('TB_PROD_MARCA', ['PMAR_ID'], filtro={'PMAR_DESCRICAO': nome})
+    assert lido[(codigo,)]['PMAR_DESCRICAO'] == nome
+    assert sessao.colunas('TB_PROD_MARCA')  # tabela segue existindo
+
+
+@pytest.mark.integracao
+def test_inserir_tabela_invalida_levanta_valueerror(sessao):
+    with pytest.raises(ValueError):
+        sessao.inserir('T; DROP', {})
+    with pytest.raises(ValueError):
+        sessao.inserir('TB_PROD_MARCA', {'X; DROP': 1})
+    with pytest.raises(ValueError):
+        sessao.ler('TB_PROD_MARCA', ['PMAR_ID'], filtro={'A OR 1=1': 1})
+
+
+@pytest.mark.integracao
+def test_blob_texto_volta_como_str_e_binario_como_bytes(sessao):
+    tipos = sessao.colunas('TB_ATUALIZAR_DADOS')
+    assert tipos['ATT_ERRO'] == 'BLOB_TEXTO'
+    assert sessao.colunas('TB_PROD_MARCA')['PMAR_IMAGEM'] == 'BLOB'
+    texto = 'Erro nº 5: Ação Ç inválida ' * 50
+    codigo = sessao.maior('TB_ATUALIZAR_DADOS', 'ATT_ID') + 1
+    sessao.inserir('TB_ATUALIZAR_DADOS', {'ATT_ID': codigo, 'ATT_ERRO': texto})
+    lido = sessao.ler('TB_ATUALIZAR_DADOS', ['ATT_ID'], ['ATT_ERRO'],
+                      filtro={'ATT_ID': codigo})[(codigo,)]
+    assert isinstance(lido['ATT_ERRO'], str)
+    assert lido['ATT_ERRO'] == texto
+    binario = bytes(range(256))
+    marca = sessao.maior('TB_PROD_MARCA', 'PMAR_ID') + 1
+    sessao.inserir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': marca,
+                                     'PMAR_IMAGEM': binario})
+    img = sessao.ler('TB_PROD_MARCA', ['PMAR_ID'], ['PMAR_IMAGEM'],
+                     filtro={'PMAR_ID': marca})[(marca,)]['PMAR_IMAGEM']
+    assert img == binario
 
 
 def test_identificador_invalido_recusado():
@@ -75,6 +117,20 @@ def test_memoria_registra_commit_rollback():
     assert s.comandos[1] == ('atualizar', 'T', {'chave': {'ID': 1}, 'campos': {'N': 'z'}})
     assert s.colunas('T') == {'ID': 'INTEGER'}
     assert SessaoMemoria().maior('X', 'ID') == 0
+
+
+def test_memoria_filtro_igualdade():
+    s = SessaoMemoria({'T': [{'ID': 1, 'N': "a'b;"}, {'ID': 2, 'N': 'c'}]})
+    assert list(s.ler('T', ['ID'], filtro={'N': "a'b;"})) == [(1,)]
+    assert list(s.ler('T', ['ID'], filtro={'N': 'x'})) == []
+
+
+def test_memoria_chave_duplicada_recusada():
+    s = SessaoMemoria({'T': [{'ID': 1}]}, chaves={'T': ['ID']})
+    with pytest.raises(ChaveDuplicadaError):
+        s.inserir('T', {'ID': 1})
+    s.inserir('T', {'ID': 2})
+    assert len(s.comandos) == 1
 
 
 def test_memoria_falhar_em():

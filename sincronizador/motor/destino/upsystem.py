@@ -19,6 +19,8 @@ def validar_identificador(nome: str) -> str:
 
 
 def _tipo(codigo, subtipo):
+    if codigo == 261:
+        return 'BLOB_TEXTO' if subtipo == 1 else 'BLOB'
     if codigo in (7, 8, 16) and subtipo in _SUBTIPO_NUMERICO:
         return _SUBTIPO_NUMERICO[subtipo]
     return _TIPOS.get(codigo, f'TIPO_{codigo}')
@@ -39,13 +41,13 @@ class _SessaoFirebird:
 
     @staticmethod
     def _valor(v):
+        # BLOB de texto (sub_type 1) já chega como str do driver (WIN1252);
+        # BLOB binário e OCTETS ficam como bytes, sem decodificar.
         if hasattr(v, 'read'):
             v = v.read()
-        if isinstance(v, bytes):
-            v = v.decode('cp1252')
         return v
 
-    def ler(self, tabela, chave, colunas=None, onde=None):
+    def ler(self, tabela, chave, colunas=None, filtro=None):
         validar_identificador(tabela)
         for c in chave:
             validar_identificador(c)
@@ -55,9 +57,18 @@ class _SessaoFirebird:
             nomes = list(dict.fromkeys(list(chave) + list(colunas)))
             lista = ', '.join(validar_identificador(c) for c in nomes)
         sql = f'SELECT {lista} FROM {tabela}'
-        if onde:
-            sql += f' WHERE {onde}'
-        cur = self._executar(sql)
+        parametros = []
+        if filtro:
+            condicoes = []
+            for coluna, valor in filtro.items():
+                validar_identificador(coluna)
+                if valor is None:
+                    condicoes.append(f'{coluna} IS NULL')
+                else:
+                    condicoes.append(f'{coluna} = ?')
+                    parametros.append(valor)
+            sql += ' WHERE ' + ' AND '.join(condicoes)
+        cur = self._executar(sql, parametros)
         nomes_saida = [d[0].upper() for d in cur.description]
         resultado = {}
         for registro in cur.fetchall():
@@ -67,6 +78,8 @@ class _SessaoFirebird:
 
     def inserir(self, tabela, linha):
         validar_identificador(tabela)
+        if not linha:
+            raise ValueError('linha vazia')
         nomes = [validar_identificador(c) for c in linha]
         sql = (f'INSERT INTO {tabela} ({", ".join(nomes)}) '
                f'VALUES ({", ".join("?" for _ in nomes)})')
