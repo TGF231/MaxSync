@@ -4,14 +4,14 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
-from .valores import vazio
+from .valores import decodificar, vazio
 
 
 def _texto(v: Any, p: dict) -> str | None:
     if v is None:
         return None
     if isinstance(v, (bytes, bytearray)):
-        v = bytes(v).decode('cp1252', errors='replace')
+        v = decodificar(v)
     s = str(v).strip()
     return s or None
 

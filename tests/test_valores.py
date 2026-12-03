@@ -16,3 +16,11 @@ def test_texto_dbf():
     assert texto_dbf('AÇÚCAR'.encode('cp1252')) == 'AÇÚCAR'
     assert texto_dbf('AÇÚCAR'.encode('utf-8')) == 'AÇÚCAR'
     assert texto_dbf(b'  ABC   ') == 'ABC' and texto_dbf(b'   ') == ''
+
+
+def test_igual_bytes_exato():
+    assert igual(b'\x00\x81ab', b'\x00\x81ab')
+    assert not igual(b'a\x81b', b'a\x8db')
+    assert not igual(b'ab', b'ab ') and not igual(b'ab\n', b'ab')
+    assert igual(b'a\x81b', 'a\x81b') and not igual(b'a\x81b', 'a\x8db')
+    assert igual(None, b'  ') and igual(b'', None)

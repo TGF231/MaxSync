@@ -5,6 +5,11 @@ from typing import Any
 _INDEFINIDOS_CP1252 = (0x81, 0x8D, 0x8F, 0x90, 0x9D)
 
 
+def decodificar(bruto: bytes) -> str:
+    """cp1252 sem perda: os 5 bytes indefinidos viram o ponto de código de mesmo valor."""
+    return ''.join(chr(x) if x in _INDEFINIDOS_CP1252 else bytes([x]).decode('cp1252') for x in bytes(bruto))
+
+
 def texto_dbf(bruto: bytes) -> str:
     """Texto do DBF: cp1252; campos gravados em UTF-8 (mojibake) são recuperados.
 
@@ -16,14 +21,14 @@ def texto_dbf(bruto: bytes) -> str:
             return b.decode('utf-8')
         except UnicodeDecodeError:
             pass
-    return ''.join(chr(x) if x in _INDEFINIDOS_CP1252 else bytes([x]).decode('cp1252') for x in b)
+    return decodificar(b)
 
 
 def vazio(v: Any) -> bool:
     if v is None:
         return True
     if isinstance(v, (bytes, bytearray)):
-        v = bytes(v).decode('cp1252', errors='replace')
+        v = decodificar(v)
     return isinstance(v, str) and v.strip() == ''
 
 
@@ -38,12 +43,14 @@ def _como_decimal(v: Any) -> Decimal | None:
 
 def igual(a: Any, b: Any) -> bool:
     """Compara valores de origem e destino. Número x texto é diferente."""
+    if isinstance(a, (bytes, bytearray)) and isinstance(b, (bytes, bytearray)):
+        return bytes(a) == bytes(b)
     if vazio(a) or vazio(b):
         return vazio(a) and vazio(b)
     if isinstance(a, (bytes, bytearray)):
-        a = bytes(a).decode('cp1252', errors='replace')
+        a = decodificar(a)
     if isinstance(b, (bytes, bytearray)):
-        b = bytes(b).decode('cp1252', errors='replace')
+        b = decodificar(b)
     na, nb = _como_decimal(a), _como_decimal(b)
     if na is not None or nb is not None:
         return na is not None and nb is not None and na == nb

@@ -35,3 +35,7 @@ def test_conversao_desconhecida():
     import pytest
     with pytest.raises(KeyError):
         converter('nao_existe', 1)
+
+
+def test_texto_bytes_sem_perda():
+    assert converter('texto', b'a\x81b ') == 'a\x81b'
