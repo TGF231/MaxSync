@@ -1,0 +1,154 @@
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+
+from sincronizador.motor import agendador
+from sincronizador.motor.agendador import (CicloEmAndamento, Perfil, Sincronizador, carregar_perfil, executar_ciclo,
+                                           salvar_perfil)
+from sincronizador.motor.ciclo import Resultado
+from sincronizador.motor.credencial import proteger
+
+
+def preset_falso(**deps):
+    return SimpleNamespace(entidades={n: SimpleNamespace(nome=n, depende_de=list(d)) for n, d in deps.items()})
+
+
+class Sessao:
+    def __init__(self, abertas):
+        self.fechada = False
+        abertas.append(self)
+
+    def fechar(self):
+        self.fechada = True
+
+
+@pytest.fixture
+def falso(monkeypatch):
+    """Troca sincronizar_entidade por uma função que registra início/fim e pode dormir ou falhar."""
+    reg = SimpleNamespace(inicios=[], fins=[], ciclos=[], dorme=0.0, erra=set(), trava=threading.Lock(), abertas=[])
+
+    def fake(preset, nome, origem, sessao, estado, simular=False, completa=False, margem_s=120, ciclo=None):
+        with reg.trava:
+            reg.inicios.append(nome)
+            reg.ciclos.append(ciclo)
+        time.sleep(reg.dorme)
+        with reg.trava:
+            reg.fins.append(nome)
+        return Resultado(nome, erro='falhou' if nome in reg.erra else None, simulado=simular)
+
+    monkeypatch.setattr(agendador, 'sincronizar_entidade', fake)
+    reg.abrir = lambda: Sessao(reg.abertas)
+    return reg
+
+
+def test_respeita_dependencias(falso):
+    preset = preset_falso(a=[], b=['a'], c=['b'], d=['a'])
+    res = executar_ciclo(preset, None, falso.abrir, None)
+    assert falso.inicios.index('a') < falso.inicios.index('b') < falso.inicios.index('c')
+    assert falso.inicios.index('a') < falso.inicios.index('d')
+    assert sorted(r.entidade for r in res) == ['a', 'b', 'c', 'd']
+    assert len(set(falso.ciclos)) == 1 and len(falso.ciclos[0]) == 14
+
+
+def test_independentes_em_paralelo(falso):
+    falso.dorme = 0.3
+    t = time.perf_counter()
+    executar_ciclo(preset_falso(a=[], b=[]), None, falso.abrir, None)
+    assert time.perf_counter() - t < 0.55
+
+
+def test_erro_bloqueia_dependentes(falso):
+    falso.erra = {'a'}
+    terminados = []
+    res = {r.entidade: r for r in executar_ciclo(preset_falso(a=[], b=['a'], c=['b'], d=[]), None, falso.abrir,
+                                                 None, ao_terminar=terminados.append)}
+    assert res['a'].erro == 'falhou'
+    assert res['b'].erro == 'Dependência com erro: a'
+    assert res['c'].erro == 'Dependência com erro: b'
+    assert res['d'].erro is None
+    assert 'b' not in falso.inicios and 'c' not in falso.inicios
+    assert sorted(r.entidade for r in terminados) == ['a', 'b', 'c', 'd']
+
+
+def test_dependencia_inexistente_e_ciclo(falso):
+    with pytest.raises(ValueError, match='x'):
+        executar_ciclo(preset_falso(a=['x']), None, falso.abrir, None)
+    with pytest.raises(ValueError, match='ciclo'):
+        executar_ciclo(preset_falso(a=['b'], b=['a']), None, falso.abrir, None)
+    assert falso.inicios == []
+
+
+def test_sessao_fechada_inclusive_com_erro_e_falha_ao_abrir(falso):
+    falso.erra = {'a'}
+    executar_ciclo(preset_falso(a=[], b=[]), None, falso.abrir, None)
+    assert len(falso.abertas) == 2 and all(s.fechada for s in falso.abertas)
+
+    def abrir_ruim():
+        raise OSError('sem banco')
+
+    res = {r.entidade: r for r in executar_ciclo(preset_falso(a=[], b=['a']), None, abrir_ruim, None)}
+    assert 'sem banco' in res['a'].erro
+    assert res['b'].erro == 'Dependência com erro: a'
+
+
+def test_executor_externo_nao_e_fechado(falso):
+    with ThreadPoolExecutor(2) as ex:
+        executar_ciclo(preset_falso(a=[]), None, falso.abrir, None, executor=ex)
+        assert ex.submit(lambda: 1).result() == 1
+
+
+def _perfil(tmp_path, senha='segredo-xyz'):
+    return Perfil('cli', tmp_path / 'dbf', 'localhost', 3050, r'C:\x.fdb', 'SYSDBA', proteger(senha), 'autosys', {})
+
+
+def test_perfil_ida_e_volta_sem_senha_em_claro(tmp_path):
+    p = _perfil(tmp_path)
+    salvar_perfil(p, tmp_path)
+    texto = (tmp_path / 'cli' / 'perfil.json').read_text(encoding='utf-8')
+    assert 'segredo-xyz' not in texto
+    assert carregar_perfil('cli', tmp_path) == p
+    assert p.intervalo_min == 5 and p.conferencia_diaria == '12:00'
+
+
+def test_perfil_nome_invalido(tmp_path):
+    for nome in ('..', 'a/b', '', 'a b'):
+        with pytest.raises(ValueError):
+            carregar_perfil(nome, tmp_path)
+
+
+def _sinc(tmp_path, falso, **kw):
+    return Sincronizador(_perfil(tmp_path), raiz=tmp_path, preset=preset_falso(a=[], b=['a']), origem=None,
+                         abrir_sessao=falso.abrir, **kw)
+
+
+def test_ciclo_simultaneo_recusado(tmp_path, falso):
+    falso.dorme = 0.3
+    s = _sinc(tmp_path, falso)
+    try:
+        saida = []
+        t = threading.Thread(target=lambda: saida.append(s.ciclo()))
+        t.start()
+        time.sleep(0.1)
+        with pytest.raises(CicloEmAndamento):
+            s.ciclo()
+        t.join()
+        assert len(saida[0]) == 2
+        assert len(s.ciclo()) == 2  # liberado depois
+    finally:
+        s.fechar()
+
+
+def test_executor_reutilizado_entre_ciclos(tmp_path, falso):
+    s = _sinc(tmp_path, falso)
+    try:
+        for _ in range(3):
+            s.ciclo()
+        assert len({t.name for t in s._executor._threads}) <= 4
+        assert len(s._executor._threads) <= 2  # só 2 entidades em paralelo no máximo
+    finally:
+        s.fechar()
+    with pytest.raises(RuntimeError):
+        s._executor.submit(lambda: 1)
