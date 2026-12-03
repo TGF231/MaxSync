@@ -17,3 +17,7 @@ include = ["sincronizador*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["integracao: testes que usam um banco Firebird real (cópia de teste)"]
+filterwarnings = [
+    # aviso do próprio firebird-driver (collections.abc.ByteString), fora do nosso código
+    "ignore:.*ByteString.*:DeprecationWarning:firebird.driver",
+]

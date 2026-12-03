@@ -186,13 +186,14 @@ def test_id_sugerido_ocupado_usa_maior_mais_um(amb):
     amb.sessao = SessaoMemoria(tabelas={TABELA: [{'ID_MARCA': 2, 'PMAR_DESCRICAO': 'DO CLIENTE'},
                                                  {'ID_MARCA': 5, 'PMAR_DESCRICAO': 'OUTRA'}]},
                                chaves={TABELA: ['ID_MARCA']})
+    # o 2 (ocupado) vem antes do 6, cujo código é justamente o maior+1 (5+1): o 6 mantém código = ID
     amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261201100000'),
-                _reg(3, 'GAMA', '20261201100000')])
+                _reg(6, 'GAMA', '20261201100000')])
     r = amb.ciclo()
     assert r.erro is None and r.inseridos == 3
-    assert amb.estado.ids('marcas') == {(1,): 1, (2,): 6, (3,): 3}
+    assert amb.estado.ids('marcas') == {(1,): 1, (2,): 7, (6,): 6}
     assert {l['ID_MARCA']: l['PMAR_DESCRICAO'] for l in amb.linhas()} == {
-        1: 'ACME', 2: 'DO CLIENTE', 3: 'GAMA', 5: 'OUTRA', 6: 'BETA'}
+        1: 'ACME', 2: 'DO CLIENTE', 5: 'OUTRA', 6: 'GAMA', 7: 'BETA'}
 
 
 def test_desejados_do_preset_pode_devolver_mais_chaves(amb, monkeypatch):
@@ -221,3 +222,63 @@ def test_tabela_destino_lista_nao_implementada(amb):
     amb.gravar([_reg(1, 'ACME', '20261201100000')])
     with pytest.raises(NotImplementedError):
         amb.ciclo()
+
+
+def test_erro_na_assinatura_nao_propaga(amb, monkeypatch):
+    def falhar(self, tabela):
+        raise OSError('arquivo inacessível')
+    monkeypatch.setattr(OrigemDbf, 'assinatura', falhar)
+    r = amb.ciclo()
+    assert r.erro == 'arquivo inacessível'
+    assert (r.lidos, r.inseridos) == (0, 0)
+
+
+def test_falha_no_estado_depois_do_commit(amb, monkeypatch):
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000')])
+
+    def falhar(lote):
+        raise RuntimeError('disco cheio')
+    monkeypatch.setattr(amb.estado, 'aplicar', falhar)
+    r = amb.ciclo()
+    assert r.erro == ('Destino gravado, mas o estado local não foi atualizado: disco cheio. '
+                      'Rodar com --adotar antes do próximo ciclo.')
+    assert (r.inseridos, r.campos) == (2, 4)
+    amb.sessao.rollback()  # o commit já valeu
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2]
+    assert amb.estado.marca('marcas') is None
+
+
+def test_constante_preenche_coluna_da_chave_composta(amb):
+    amb.preset = carregar_preset(PRESETS / 'teste', {'entidades': {'marcas': {'novos_campos': [
+        {'destino': 'PMAR_EMPRESA', 'origem': None, 'conversao': 'constante', 'params': {'valor': 1},
+         'regra': 'so_inclusao'}]}}})
+    ent = amb.preset.entidades['marcas']
+    ent.chave_destino = ['PMAR_EMPRESA', 'ID_MARCA']
+    amb.sessao = SessaoMemoria(tabelas={TABELA: [{'PMAR_EMPRESA': 2, 'ID_MARCA': 1, 'PMAR_DESCRICAO': 'OUTRA'}]},
+                               chaves={TABELA: ['PMAR_EMPRESA', 'ID_MARCA']})
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    r = amb.ciclo()
+    assert r.erro is None and r.inseridos == 1
+    assert {'PMAR_EMPRESA': 1, 'ID_MARCA': 2, 'PMAR_DESCRICAO': 'ACME', 'PMAR_ATIVO': 'S'} in amb.linhas()
+    amb.sessao.comandos.clear()
+    amb.gravar([_reg(1, 'ACME NOVA', '20261203100000')])
+    r = amb.ciclo()
+    assert r.erro is None and r.atualizados == 1
+    assert amb.sessao.comandos == [('atualizar', TABELA, {'chave': {'PMAR_EMPRESA': 1, 'ID_MARCA': 2},
+                                                          'campos': {'PMAR_DESCRICAO': 'ACME NOVA'}})]
+
+
+def test_desejados_que_chama_ctx_id_ainda_insere(amb, monkeypatch):
+    def desejados(ent, ctx, alterados):
+        saida = {}
+        for k in alterados:
+            ident = ctx.id('marcas', k, k[0], TABELA, 'ID_MARCA')
+            saida[k] = {'PMAR_DESCRICAO': f'{ctx.registros("marcas")[k]["DESCRICAO"]} #{ident}',
+                        'PMAR_ATIVO': 'S'}
+        return saida
+    monkeypatch.setattr(amb.preset.regras, 'desejados', desejados, raising=False)
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261201100000')])
+    r = amb.ciclo()
+    assert r.erro is None and r.inseridos == 2 and r.avisos == []
+    assert [(l['ID_MARCA'], l['PMAR_DESCRICAO']) for l in amb.linhas()] == [(1, 'ACME #1'), (2, 'BETA #2')]
+    assert amb.estado.ids('marcas') == {(1,): 1, (2,): 2}

@@ -47,24 +47,45 @@ class Contexto:
 
     def id(self, tipo: str, chave: tuple, sugerido: int | None = None, tabela: str = '', coluna: str = '') -> int:
         """ID da identidade: do estado; senão o dado neste ciclo; senão o sugerido se livre; senão maior+1."""
-        existente = self.id_conhecido(tipo, chave)
+        existente = self._ja_ligado(tipo, chave)
         if existente is not None:
             return existente
-        if (tipo, chave) in self._dados:
-            return self._dados[(tipo, chave)]
-        reservados = self._reservados.setdefault((tabela, coluna), set())
+        if sugerido is not None and self._sugerido_livre(tipo, sugerido, tabela, coluna):
+            return self._dar(tipo, chave, sugerido, tabela, coluna)
+        maior = self.sessao.maior(tabela, coluna) if tabela and coluna else 0
+        usados = [maior, *self._reservados.get((tabela, coluna), ()), *self._usados(tipo)]
+        return self._dar(tipo, chave, max(usados) + 1, tabela, coluna)
+
+    def reservar_sugerido(self, tipo: str, chave: tuple, sugerido: int, tabela: str = '',
+                          coluna: str = '') -> int | None:
+        """Dá o sugerido à identidade só se estiver livre; nunca cai em maior+1.
+
+        Feito para todas as identidades novas antes de qualquer maior+1, para que um
+        maior+1 não tome o código de um registro que vem depois."""
+        existente = self._ja_ligado(tipo, chave)
+        if existente is not None:
+            return existente
+        if self._sugerido_livre(tipo, sugerido, tabela, coluna):
+            return self._dar(tipo, chave, sugerido, tabela, coluna)
+        return None
+
+    def _ja_ligado(self, tipo: str, chave: tuple) -> int | None:
+        existente = self.id_conhecido(tipo, chave)
+        return existente if existente is not None else self._dados.get((tipo, chave))
+
+    def _usados(self, tipo: str) -> set[int]:
         # IDs que o estado já liga a outras identidades não são reaproveitados, mesmo
         # que a linha tenha sido apagada no UpSystem.
         if tipo not in self._usados_estado:
             self._usados_estado[tipo] = set(self._do_estado(tipo).values())
-        do_estado = self._usados_estado[tipo]
-        if sugerido is not None and sugerido not in reservados and sugerido not in do_estado \
-                and self._livre(tabela, coluna, sugerido):
-            novo = sugerido
-        else:
-            maior = self.sessao.maior(tabela, coluna) if tabela and coluna else 0
-            novo = max([maior, *reservados, *do_estado]) + 1
-        reservados.add(novo)
+        return self._usados_estado[tipo]
+
+    def _sugerido_livre(self, tipo: str, sugerido: int, tabela: str, coluna: str) -> bool:
+        return (sugerido not in self._reservados.get((tabela, coluna), ())
+                and sugerido not in self._usados(tipo) and self._livre(tabela, coluna, sugerido))
+
+    def _dar(self, tipo: str, chave: tuple, novo: int, tabela: str, coluna: str) -> int:
+        self._reservados.setdefault((tabela, coluna), set()).add(novo)
         self._dados[(tipo, chave)] = novo
         self._lote.ligar_id(tipo, chave, novo)
         return novo

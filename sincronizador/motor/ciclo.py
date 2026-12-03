@@ -75,6 +75,22 @@ def _texto_chave(chave: tuple) -> str:
     return str(chave[0]) if len(chave) == 1 else ' / '.join(str(v) for v in chave)
 
 
+def _sugerido(chave: tuple) -> int | None:
+    v = chave[0] if len(chave) == 1 else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _ids_do_ciclo(ctx: Contexto, tipo: str, desejados: dict[tuple, dict], tabela: str,
+                  col_id: str) -> dict[tuple, int]:
+    """ID de cada identidade desejada. Primeiro reserva todo sugerido livre e só depois dá
+    maior+1 aos demais, para que código = ID não dependa da ordem dos registros."""
+    for chave in desejados:
+        sugerido = _sugerido(chave)
+        if sugerido is not None:
+            ctx.reservar_sugerido(tipo, chave, sugerido, tabela, col_id)
+    return {chave: ctx.id(tipo, chave, _sugerido(chave), tabela, col_id) for chave in desejados}
+
+
 def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: Sessao, estado: Estado,
                          simular: bool = False, completa: bool = False, margem_s: int = 120,
                          ciclo: str | None = None) -> Resultado:
@@ -85,14 +101,14 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
         raise NotImplementedError(f'Entidade "{nome}" com várias tabelas de destino ainda não é suportada.')
 
     res = Resultado(nome, simulado=simular)
-    assinatura = origem.assinatura(ent.tabela_origem)
-    if not completa and estado.assinatura(nome) == assinatura:
-        return res
-
     regras = preset.regras
-    lote = estado.novo_lote(nome)
-    lote.ciclo = ciclo or datetime.now().isoformat(timespec='seconds')
+    gravado = False  # destino já com commit
     try:
+        assinatura = origem.assinatura(ent.tabela_origem)
+        if not completa and estado.assinatura(nome) == assinatura:
+            return res
+        lote = estado.novo_lote(nome)
+        lote.ciclo = ciclo or datetime.now().isoformat(timespec='seconds')
         lidos_campos = (regras.campos_lidos(ent) if hasattr(regras, 'campos_lidos')
                         else campos_lidos_padrao(ent))
         lidos_campos = [n.upper() for n in lidos_campos]
@@ -132,16 +148,11 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
         col_id = ent.chave_destino[-1]
         ligados = [c for c in ent.campos if c.ligado]
         colunas = [c.destino for c in ligados]
+        ids = _ids_do_ciclo(ctx, nome, desejados, tabela, col_id)
         for chave, desejado in desejados.items():
             linha = dict(desejado)
             id_estado = ctx.id_conhecido(nome, chave)
-            if id_estado is not None:
-                ident = id_estado
-            else:
-                sugerido = chave[0] if len(chave) == 1 and isinstance(chave[0], int) \
-                    and not isinstance(chave[0], bool) else None
-                ident = ctx.id(nome, chave, sugerido, tabela, col_id)
-            linha[col_id] = ident
+            linha[col_id] = ids[chave]
             faltam = [c for c in ent.chave_destino if c not in linha]
             if faltam:
                 raise ValueError(f'Linha desejada de "{nome}" {_texto_chave(chave)} sem a coluna da chave '
@@ -175,11 +186,18 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             sessao.rollback()
         else:
             sessao.commit()
+            gravado = True
             estado.aplicar(lote)
     except Exception as exc:
+        motivo = str(exc) or type(exc).__name__
+        if gravado:
+            # o destino já está gravado: os contadores valem, mas o estado local ficou para trás
+            res.erro = (f'Destino gravado, mas o estado local não foi atualizado: {motivo}. '
+                        'Rodar com --adotar antes do próximo ciclo.')
+            return res
         try:
             sessao.rollback()
         finally:
-            res.erro = str(exc) or type(exc).__name__
+            res.erro = motivo
             res.inseridos = res.atualizados = res.campos = 0
     return res
