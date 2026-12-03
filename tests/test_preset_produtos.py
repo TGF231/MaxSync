@@ -137,3 +137,29 @@ def test_suplente_que_ganha_cadastro_proprio_fica_sem_origem(amb):
     assert r.avisos == ['suplente 7777 (produto 102) agora tem cadastro próprio no Autosys (101); '
                         'o produto 102 ficou sem origem']
     assert 102 in amb.produtos()  # nada é excluído
+
+
+def test_codigo_s_mais_id_e_reservado_ao_proprio_produto(amb):
+    """'S<n>' é reservado ao produto de ID n: o suplente de código 'S103' (ID 102) não pode ficar com ele,
+    e o suplente 103, recodificado quando o Autosys cadastra o produto 7777, fica com 'S103' sem repetir."""
+    base = [{'CODIGO': 100, 'CONTROLE1': 'S103'}, {'CODIGO': 101, 'CONTROLE1': '7777'}]
+    amb.gravar(base)
+    r = amb.ciclo()
+    assert r.erro is None
+    assert amb.estado.ids('produtos') == {(100,): 100, (101,): 101, ('S', 'S103'): 102, ('S', '7777'): 103}
+    assert r.avisos == ['suplente S103 (produto 102) recodificado para S102: o código S103 reservado ao produto 103']
+    amb.gravar(base + [{'CODIGO': 7777, 'DT_UPGRADE': '20261203100000'}])
+    r = amb.ciclo()
+    assert r.erro is None
+    assert r.avisos == ['suplente 7777 (produto 103) recodificado para S103: o código 7777 passou a ser do produto '
+                        '7777 do Autosys']
+    codigos = {i: l['PRD_CODIGO'] for i, l in amb.produtos().items()}
+    assert [c for c, n in Counter(codigos.values()).items() if n > 1] == []
+    assert (codigos[102], codigos[103]) == ('S102', 'S103')
+    # 'S103' (código de barras do 100) passou a ser o código interno do 103: vai para a referência do 100 já
+    # neste ciclo, mesmo sem o 100 ter mudado no Autosys
+    assert amb.produtos()[100]['PRD_REFERENCIA'] == 'S103'
+    amb.sessao.comandos.clear()
+    r = amb.ciclo(completa=True)
+    assert r.erro is None and (r.inseridos, r.atualizados, r.campos) == (0, 0, 0) and r.avisos == []
+    assert amb.sessao.comandos == []

@@ -11,6 +11,7 @@ ordem em que `suplentes_e_similares` os cria.
 """
 import collections
 import json
+import re
 import unicodedata
 import uuid
 from pathlib import Path
@@ -636,36 +637,72 @@ def _codigos_destino(ctx) -> dict[int, str]:
     return ctx.cache['codigos_destino']
 
 
+def _reservado(codigo: str, ids_suplentes: set[int]) -> int | None:
+    """ID n do código 'S<n>' quando n é o ID de um suplente: esse código é reservado a ele (é o que o suplente
+    recebe se for recodificado). 'S<n>' com n de produto do Autosys (que nunca é recodificado) é código livre,
+    como os suplentes 'S9019' e 'S8018' do Autosys."""
+    m = re.fullmatch(r'S(\d+)', codigo)
+    return int(m.group(1)) if m and int(m.group(1)) in ids_suplentes else None
+
+
 def _codigos_suplentes(ctx, novos: list[dict], autosys_cod: set[str], ids: dict) -> tuple[dict, set]:
     """PRD_CODIGO de cada suplente e os que precisam ser regravados (recodificados).
 
     O produto do Autosys tem sempre PRD_CODIGO = CODIGO e prevalece. O suplente fica com o próprio código
     (ou o ID, quando o código já é o de um produto do Autosys, como no migrador). Se esse código, ou o que ele
     tem hoje no UpSystem, é o de um produto do Autosys ou de outro produto do UpSystem, o suplente passa a
-    'S' + ID (e continua assim nos ciclos seguintes)."""
+    'S' + ID (e continua assim nos ciclos seguintes). O código 'S<n>' é reservado ao produto de ID n: um
+    suplente de outro ID com esse código (próprio ou atual) também é recodificado."""
     destino = _codigos_destino(ctx)
     em_uso: dict[str, int | tuple] = {c: i for i, c in destino.items() if c}  # código -> PRD_ID
     em_uso.update({c: ('A', c) for c in autosys_cod})
     codigos: dict[tuple, str] = {}
     recodificados: set[tuple] = set()
+    ids_suplentes = {ids.get(n['IDENT']) or ctx.id_conhecido('produtos', n['IDENT']) for n in novos}
     for n in novos:
         ident = n['IDENT']
         pid = ids.get(ident) or ctx.id_conhecido('produtos', ident)
         base = n.get('CODIGO_UPSYSTEM') or str(pid)
         atual = destino.get(pid)
         s_id = f'S{pid}'
-        conflito = next((c for c in (base, atual) if c and c != s_id and em_uso.get(c, pid) != pid), None)
+        conflito = next((c for c in (base, atual) if c and c != s_id
+                         and (_reservado(c, ids_suplentes) is not None or em_uso.get(c, pid) != pid)), None)
         codigo = s_id if conflito is not None or atual == s_id else base
         if conflito is not None and atual != s_id:
-            dono = em_uso[conflito]
-            motivo = (f'passou a ser do produto {conflito} do Autosys' if isinstance(dono, tuple)
-                      else f'já é do produto {dono} no UpSystem')
+            dono = em_uso.get(conflito)
+            if _reservado(conflito, ids_suplentes) is not None:
+                motivo = f'reservado ao produto {_reservado(conflito, ids_suplentes)}'
+            elif isinstance(dono, tuple):
+                motivo = f'passou a ser do produto {conflito} do Autosys'
+            else:
+                motivo = f'já é do produto {dono} no UpSystem'
             ctx.aviso(f'suplente {ident[1]} (produto {pid}) recodificado para {s_id}: o código {conflito} {motivo}')
             if atual is not None:
                 recodificados.add(ident)
         codigos[ident] = codigo
         em_uso[codigo] = pid
     return codigos, recodificados
+
+
+def _com_codigo_mudado(ctx, espelho: dict, alterados: set[tuple], novos: list[dict], codigos: dict,
+                       recodificados: set[tuple]) -> set[tuple]:
+    """Produtos do Autosys não alterados que têm, nos códigos de barras, um código interno que mudou de dono
+    neste ciclo (produto novo, suplente novo ou recodificado): a referência deles depende disso
+    (`codigos_barras`), então são recalculados para não ficarem para trás."""
+    par = ctx.parametros
+    destino = _codigos_destino(ctx)
+    mudados = {str(c) for (c,) in alterados if (c,) in espelho and ctx.id_conhecido('produtos', (c,)) is None}
+    for n in novos:
+        ident = n['IDENT']
+        if ident in recodificados:
+            mudados |= {codigos[ident], destino.get(ctx.id_conhecido('produtos', ident)) or ''}
+        elif ctx.id_conhecido('produtos', ident) is None:
+            mudados.add(codigos[ident])
+    mudados = {chave_codigo(c, par) for c in mudados if c}
+    if not mudados:
+        return set()
+    return {k for k, p in espelho.items() if k not in alterados
+            and any(p[c] and chave_codigo(p[c], par) in mudados for c in par['campos_codigo_barras'])}
 
 
 def _suplentes_sem_origem(ctx, espelho: dict, novos: list[dict], alterados: set[tuple]) -> None:
@@ -701,6 +738,7 @@ def _produtos(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     autosys_cod = {str(c) for (c,) in espelho}
     codigos, recodificados = _codigos_suplentes(ctx, novos, autosys_cod, ids)
     _suplentes_sem_origem(ctx, espelho, novos, alterados)
+    autosys = sorted(set(autosys) | _com_codigo_mudado(ctx, espelho, alterados, novos, codigos, recodificados))
     # código interno -> identidade, um produto por código; o do Autosys prevalece
     internos = {chave_codigo(codigos[n['IDENT']], par): n['IDENT'] for n in novos}
     internos.update({chave_codigo(str(c), par): (c,) for (c,) in espelho})
