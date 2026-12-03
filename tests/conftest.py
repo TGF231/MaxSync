@@ -66,3 +66,9 @@ def banco_teste():
 def banco_limpo():
     """Cópia gbak de DADOS_LIMPO.FDB só deste módulo: nenhum outro teste grava nela antes."""
     yield from _copia_banco()
+
+
+@pytest.fixture
+def banco_proprio():
+    """Cópia gbak de DADOS_LIMPO.FDB só deste teste."""
+    yield from _copia_banco()

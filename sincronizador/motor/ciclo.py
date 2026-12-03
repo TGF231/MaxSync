@@ -107,6 +107,7 @@ class _Leitura:
     lidos: dict[tuple, dict]
     alterados: set[tuple]
     marca: str | None
+    repetidas: list[tuple] = field(default_factory=list)  # chaves vistas mais de uma vez na leitura
 
 
 def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, completa: bool,
@@ -114,16 +115,21 @@ def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, c
     """Lê a partir da marca (menos a margem) e compara com o espelho para achar os alterados."""
     nomes = regras.campos_lidos(ent) if hasattr(regras, 'campos_lidos') else campos_lidos_padrao(ent)
     nomes = [n.upper() for n in nomes]
-    desde = None if completa else _desde(estado.marca(ent.nome), margem_s)
+    # tabela pequena com `leitura_completa`: sempre lida inteira, para que chave repetida na origem
+    # dê sempre o mesmo registro (o último do arquivo), e não o que a marca d'água deixar passar
+    desde = None if completa or ent.leitura_completa else _desde(estado.marca(ent.nome), margem_s)
     chave_origem = [k.upper() for k in ent.chave_origem]
     alteracao = ent.campo_alteracao.upper() if ent.campo_alteracao else None
 
     registros: dict[tuple, dict] = {}
     lidos: dict[tuple, dict] = {}
     marca: str | None = None
+    repetidas: list[tuple] = []
     for reg in origem.ler(ent.tabela_origem, ent.campo_alteracao, desde, campos=nomes):
         chave = tuple(reg[k] for k in chave_origem)
-        registros[chave] = reg
+        if chave in registros and chave not in repetidas:
+            repetidas.append(chave)
+        registros[chave] = reg  # chave repetida: vale o último registro do arquivo, como no migrador
         lidos[chave] = {n: reg[n] for n in nomes}
         valor = reg.get(alteracao) if alteracao else None
         if isinstance(valor, str) and _MARCA_VALIDA.fullmatch(valor) and (marca is None or valor > marca):
@@ -135,7 +141,15 @@ def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, c
         espelho = estado.espelho(ent.nome)
         alterados = {k for k, v in lidos.items()
                      if k not in espelho or any(not igual(v[n], espelho[k].get(n)) for n in nomes)}
-    return _Leitura(registros, lidos, alterados, marca)
+    return _Leitura(registros, lidos, alterados, marca, repetidas)
+
+
+def _aviso_repetidas(nome: str, repetidas: list[tuple]) -> str:
+    n = len(repetidas)
+    lista = ', '.join(_texto_chave(k) for k in repetidas[:5]) + (', …' if n > 5 else '')
+    qtd = '1 código repetido' if n == 1 else f'{n} códigos repetidos'
+    return f'{nome}: {qtd} na origem ({lista}); vale o último registro'
+
 
 
 def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict], sessao: Sessao,
@@ -261,6 +275,8 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
 
         ctx = Contexto(origem, sessao, preset.parametros, estado, lote, nome, leitura.registros, leitura.lidos)
         res.avisos = ctx.avisos
+        if leitura.repetidas:
+            ctx.aviso(_aviso_repetidas(nome, leitura.repetidas))
         if hasattr(regras, 'desejados'):
             desejados = regras.desejados(ent, ctx, leitura.alterados)
         else:

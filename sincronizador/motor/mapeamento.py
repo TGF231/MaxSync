@@ -37,6 +37,8 @@ class Entidade:
     tipo: str = 'cadastro'
     # False: chave natural; todas as colunas de `chave_destino` vêm da linha desejada, sem ID gerado
     id_gerado: bool = True
+    # True: com a assinatura mudada, lê a tabela inteira (sem marca d'água); para tabelas pequenas
+    leitura_completa: bool = False
 
 
 @dataclass
@@ -67,7 +69,7 @@ def _entidade(nome: str, d: dict) -> Entidade:
         campo_alteracao=d.get('campo_alteracao'), tabela_destino=d['tabela_destino'],
         chave_destino=list(d['chave_destino']), depende_de=list(d.get('depende_de', [])),
         campos=[_campo(c) for c in d['campos']], tipo=d.get('tipo', 'cadastro'),
-        id_gerado=bool(d.get('id_gerado', True)))
+        id_gerado=bool(d.get('id_gerado', True)), leitura_completa=bool(d.get('leitura_completa', False)))
 
 
 def _ler_json(arquivo: Path) -> dict:

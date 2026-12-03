@@ -12,14 +12,11 @@ from types import SimpleNamespace
 from sincronizador.motor.ciclo import campos_lidos_padrao, desejados_padrao
 
 _CAMPOS_ENDERECO = ['CODIGO', 'LOCALIZA', 'DT_UPGRADE']
-_CAMPOS_GRUPO = ['CODIGO', 'DESCRICAO', 'DT_UPGRADE']
 
 
 def campos_lidos(ent) -> list[str]:
     if ent.nome == 'enderecos':
         return list(_CAMPOS_ENDERECO)
-    if ent.nome == 'grupos':
-        return list(_CAMPOS_GRUPO)
     return campos_lidos_padrao(ent)
 
 
@@ -32,9 +29,15 @@ def pgru_empresa(registro: dict, parametros: dict) -> int:
     return parametros['empresa']
 
 
-def pgru_descricao(registro: dict, parametros: dict) -> str:
-    # como o migrador: o texto do DBF, mesmo vazio (a conversão 'texto' tornaria '' em NULL)
+def _descricao(registro: dict, parametros: dict) -> str:
+    # como o migrador (`Carga.marcas` e `Carga.grupos`): o texto do DBF, mesmo vazio
+    # (a conversão 'texto' tornaria '' em NULL)
     return registro['DESCRICAO']
+
+
+# campos calculados entregues a `desejados_padrao`: só estes, nunca outra função do módulo
+_CALCULADOS = SimpleNamespace(pmar_empresa=pmar_empresa, pmar_descricao=_descricao,
+                              pgru_empresa=pgru_empresa, pgru_descricao=_descricao)
 
 
 # ---------------------------------------------------------------- linhas desejadas
@@ -62,8 +65,7 @@ def desejados(ent, ctx, alterados: set[tuple]) -> dict[tuple, dict]:
         return _unidades(ctx, alterados)
     if ent.nome == 'enderecos':
         return _enderecos(ctx, alterados, ctx.parametros)
-    # o próprio módulo como `regras`: os campos calculados acima (o carregador não o põe em sys.modules)
-    saida = desejados_padrao(ent, ctx, alterados, SimpleNamespace(**globals()))
+    saida = desejados_padrao(ent, ctx, alterados, _CALCULADOS)
     if ent.nome in ('marcas', 'grupos'):  # ID_MARCA / CODIGO
         return dict(sorted(saida.items(), key=lambda item: item[0]))
     return saida

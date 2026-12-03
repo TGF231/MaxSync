@@ -4,6 +4,7 @@ O resultado é comparado com MIRANTE_ALVO_2026-12-03.FDB, que o migrador gerou d
 aberto só para leitura (`ler` e `fechar`).
 """
 import os
+import shutil
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -48,11 +49,15 @@ def _ler_alvo() -> dict[str, set]:
         sessao.fechar()
 
 
+def _preset_apoio():
+    preset = carregar_preset(PRESET)
+    return replace(preset, entidades={n: preset.entidades[n] for n in APOIO})
+
+
 @pytest.fixture(scope='module')
 def carga(banco_limpo, tmp_path_factory):
     """Três ciclos dos cadastros de apoio no banco limpo: o primeiro, um normal e um completo."""
-    preset = carregar_preset(PRESET)
-    preset = replace(preset, entidades={n: preset.entidades[n] for n in APOIO})
+    preset = _preset_apoio()
     estado = Estado(tmp_path_factory.mktemp('autosys') / 'estado.sqlite')
     upsystem = UpSystem(**banco_limpo)
     origem = OrigemDbf(PASTA_DBF)
@@ -74,7 +79,12 @@ def test_apoio_num_banco_limpo(carga):
     ciclos, banco = carga
     primeiro = ciclos[0]
     assert {n: r.erro for n, r in primeiro.items()} == dict.fromkeys(APOIO)
-    assert {n: r.avisos for n, r in primeiro.items()} == dict.fromkeys(APOIO, [])
+    assert {n: r.avisos for n, r in primeiro.items()} == {
+        **dict.fromkeys(APOIO, []),
+        # repetições reais da origem; nas unidades, as quatro já existem no banco limpo (descrição só na
+        # inclusão), então valer o último registro, e não o primeiro como no migrador, não muda nada
+        'unidades': ['unidades: 4 códigos repetidos na origem (JG, CX, PC, UN); vale o último registro'],
+        'grupos': ['grupos: 1 código repetido na origem (001); vale o último registro']}
     alvo = _ler_alvo()
 
     # siglas e descrições; as unidades que o banco limpo já tinha (UN etc.) mantêm a descrição
@@ -109,3 +119,25 @@ def test_apoio_segunda_vez_nao_grava(carga):
             dict.fromkeys(APOIO, (None, 0, 0, 0))
     # o ciclo completo relê tudo e compara com o banco, sem gravar nada
     assert all(r.lidos > 0 for r in ciclos[2].values())
+
+
+def test_apoio_assinatura_nova_sem_mudanca_nao_grava(banco_proprio, tmp_path):
+    """DBFs tocados (assinatura nova, mesmos dados): o ciclo relê e não grava nada. Em GRUPOS, o código
+    '001' repetido não pode alternar a descrição entre o registro mais novo (GERAL) e o último ('')."""
+    pasta = tmp_path / 'dbf'
+    shutil.copytree(PASTA_DBF, pasta)  # cópia: a pasta de origem nunca é tocada
+    preset = _preset_apoio()
+    estado = Estado(tmp_path / 'estado.sqlite')
+    upsystem = UpSystem(**banco_proprio)
+    origem = OrigemDbf(pasta)
+    try:
+        primeiro = executar_ciclo(preset, origem, upsystem.abrir, estado)
+        assert all(r.erro is None for r in primeiro)
+        for arq in pasta.iterdir():
+            st = arq.stat()
+            os.utime(arq, (st.st_atime, st.st_mtime + 60))
+        segundo = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado)}
+    finally:
+        estado.close()
+    assert {n: (r.erro, r.inseridos, r.atualizados, r.excluidos) for n, r in segundo.items()} ==         dict.fromkeys(APOIO, (None, 0, 0, 0))
+    assert segundo['grupos'].lidos == 75  # leitura completa: todos os códigos, não só o mais novo

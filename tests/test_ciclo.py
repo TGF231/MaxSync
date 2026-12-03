@@ -331,3 +331,21 @@ def test_chave_natural_sem_id_gerado(tmp_path):
     finally:
         estado.close()
 
+
+
+def test_chave_repetida_com_leitura_completa_fica_estavel(amb):
+    """Chave repetida na origem: vale sempre o último registro do arquivo, mesmo que o primeiro seja o
+    mais novo (a leitura pela marca d'água decodificaria só ele), e sai um aviso por entidade."""
+    amb.preset.entidades['marcas'].leitura_completa = True
+    registros = [_reg(1, 'GERAL', '20261203100000'), _reg(2, 'BETA', '20261201100000'),
+                 _reg(1, 'BALANCA', '20261201100000'), _reg(1, 'VAZIO', '20261201100000')]
+    amb.gravar(registros)
+    r = amb.ciclo()
+    assert r.erro is None and r.inseridos == 2
+    assert r.avisos == ['marcas: 1 código repetido na origem (1); vale o último registro']
+    assert [l['PMAR_DESCRICAO'] for l in amb.linhas()] == ['VAZIO', 'BETA']
+    amb.gravar(registros)  # assinatura nova, mesmos dados
+    r = amb.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados) == (0, 0)
+    assert r.lidos == 2  # as duas chaves: a pela marca d'água leria só a 1 (GERAL)
+    assert [l['PMAR_DESCRICAO'] for l in amb.linhas()] == ['VAZIO', 'BETA']
