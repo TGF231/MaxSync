@@ -43,6 +43,8 @@ class Entidade:
     leitura_completa: bool = False
     # False: o ID novo é sempre maior+1, mesmo quando a identidade é um único inteiro (código ≠ ID)
     id_sugerido: bool = True
+    # lista com chave primária substituta: coluna preenchida com maior+1 na inclusão do item (fora da chave)
+    coluna_id: str | None = None
 
     def campos_da_tabela(self, tabela: str) -> list[Campo]:
         """Campos de uma das tabelas de destino, com o destino sem o prefixo da tabela."""
@@ -97,7 +99,7 @@ def _entidade(nome: str, d: dict) -> Entidade:
         chave_destino=chave_destino, depende_de=list(d.get('depende_de', [])),
         campos=[_campo(c) for c in d['campos']], tipo=d.get('tipo', 'cadastro'),
         id_gerado=bool(d.get('id_gerado', True)), leitura_completa=bool(d.get('leitura_completa', False)),
-        id_sugerido=bool(d.get('id_sugerido', True)))
+        id_sugerido=bool(d.get('id_sugerido', True)), coluna_id=d.get('coluna_id'))
 
 
 def _ler_json(arquivo: Path) -> dict:

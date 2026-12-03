@@ -334,6 +334,7 @@ def test_cliente_cadastrado_a_mao_nao_duplica(banco_proprio, tmp_path):
 
 # ---------------------------------------------------------------- produtos, tributação e suplentes
 TODAS = PESSOAS + ('produtos',)
+LISTAS = ('codigos_barras', 'localizacao', 'similares', 'codigos_fornecedor')
 ESTOQUE_30_11 = PASTA_DBF.parent / 'ESTOQUE.DBF'  # 30/11 10:40, só leitura (copiado, nunca alterado)
 TABELAS_PRODUTO = {'TB_PRODUTO': ['PRD_EMPRESA', 'PRD_ID'], 'TB_PRODUTO_TRIBUTO': ['PRDT_EMPRESA', 'PRDT_PRODUTO']}
 # não podem ser iguais ao alvo: a data de cadastro é "hoje" (HOJE do migrador) e PRD_ULTIMA_ALTERACAO é o
@@ -348,7 +349,30 @@ def _produtos(sessao) -> dict[str, dict]:
     saida['marcas'] = {k[-1]: l['PMAR_DESCRICAO'] for k, l in
                        sessao.ler('TB_PROD_MARCA', ['PMAR_EMPRESA', 'PMAR_ID'], ['PMAR_DESCRICAO']).items()}
     saida['estoque'] = sessao.ler('TB_PRODUTO_ESTOQUE', ['PRDE_EMPRESA', 'PRDE_LOCAL', 'PRDE_VARIACAO', 'PRDE_PRODUTO'])
+    saida['listas'] = _listas(sessao)
     return saida
+
+
+def _listas(sessao) -> dict[str, dict]:
+    """As listas do produto, comparáveis entre bancos: endereço pela descrição, fornecedor pelo código do Autosys,
+    similar como par sem ordem; com os IDs substitutos (PEND_ID, PRDS_ID) à parte."""
+    ends = {k[0]: l['END_DESCRICAO'] for k, l in sessao.ler('TB_ENDERECO_ESTOQUE', ['END_ID'], ['END_DESCRICAO']).items()}
+    forn = {k[0]: l['PES_CODIGO_INTERNO'] for k, l in sessao.ler('TB_PESSOA', ['PES_ID'], ['PES_CODIGO_INTERNO'],
+                                                                {'PES_FORNECEDOR': 'S'}).items()}
+    barras = sessao.ler('TB_PROD_CODIGO_BARRAS', ['PRDC_PRODUTO', 'PRDC_COD_BARRAS'], ['PRDC_SEQUENCIA', 'PRDC_PRINCIPAL'])
+    pend = sessao.ler('TB_PRODUTO_ENDERECO', ['PEND_ID'], ['PEND_PRODUTO', 'PEND_ENDERECO'])
+    prds = sessao.ler('TB_PRODUTO_SIMILAR', ['PRDS_ID'], ['PRDS_PRODUTO', 'PRDS_SIMILAR'])
+    pxi = sessao.ler('TB_PROD_XML_IMPORTADO', ['PXI_EMITENTE', 'PXI_COD_PROD_EMIT', 'PXI_UN_EMIT', 'PXI_PRODUTO'],
+                     ['PXI_UN', 'PXI_EMPRESA'])
+    return {
+        'barras': {(k[0], k[1], l['PRDC_PRINCIPAL']): l['PRDC_SEQUENCIA'] for k, l in barras.items()},
+        'enderecos': Counter((l['PEND_PRODUTO'], ends.get(l['PEND_ENDERECO'])) for l in pend.values()),
+        'pend_id': {k[0]: (l['PEND_PRODUTO'], ends.get(l['PEND_ENDERECO'])) for k, l in pend.items()},
+        'similares': Counter(frozenset((l['PRDS_PRODUTO'], l['PRDS_SIMILAR'])) for l in prds.values()),
+        'prds_id': {k[0]: (l['PRDS_PRODUTO'], l['PRDS_SIMILAR']) for k, l in prds.items()},
+        'sentidos': {(l['PRDS_PRODUTO'], l['PRDS_SIMILAR']) for l in prds.values()},
+        'xml': {(forn.get(k[0]), k[1], k[2], k[3], l['PXI_UN'], l['PXI_EMPRESA']) for k, l in pxi.items()},
+    }
 
 
 def _ler_produtos_alvo() -> dict[str, dict]:
@@ -362,7 +386,7 @@ def _ler_produtos_alvo() -> dict[str, dict]:
 @pytest.fixture(scope='module')
 def carga_produtos(banco_produtos, tmp_path_factory):
     """Todas as entidades no banco limpo: o primeiro ciclo (cronometrado), um normal e um completo."""
-    preset = _preset(TODAS)
+    preset = _preset(TODAS + LISTAS)
     estado = Estado(tmp_path_factory.mktemp('produtos') / 'estado.sqlite')
     upsystem = UpSystem(**banco_produtos)
     origem = OrigemDbf(PASTA_DBF)
@@ -386,7 +410,7 @@ def carga_produtos(banco_produtos, tmp_path_factory):
 def test_produtos_iguais_ao_migrador(carga_produtos):
     ciclos, banco, ids, _ = carga_produtos
     primeiro = ciclos[0]
-    assert {n: r.erro for n, r in primeiro.items()} == dict.fromkeys(TODAS)
+    assert {n: r.erro for n, r in primeiro.items()} == dict.fromkeys(TODAS + LISTAS)
     alvo = _ler_produtos_alvo()
 
     suplentes = {k: i for k, i in ids.items() if k[0] == 'S'}
@@ -422,9 +446,86 @@ def test_produtos_iguais_ao_migrador(carga_produtos):
 def test_produtos_segunda_vez_nao_grava(carga_produtos):
     ciclos, _, _, _ = carga_produtos
     for ciclo in ciclos[1:]:
-        assert {n: (r.erro, r.inseridos, r.atualizados, r.excluidos) for n, r in ciclo.items()} == \
+        assert {n: (r.erro, r.inseridos, r.atualizados, r.excluidos) for n, r in ciclo.items() if n in TODAS} == \
             dict.fromkeys(TODAS, (None, 0, 0, 0))
     assert ciclos[2]['produtos'].lidos == 16470  # o ciclo completo relê e compara, sem gravar
+
+
+def test_listas_iguais_ao_migrador(carga_produtos):
+    """Códigos de barras, localização, similares e códigos por fornecedor iguais aos do MIRANTE_ALVO, por
+    identidade (os IDs de produto são os mesmos; endereço pela descrição, fornecedor pelo código do Autosys)."""
+    ciclos, banco, _, _ = carga_produtos
+    primeiro = ciclos[0]
+    assert {n: primeiro[n].erro for n in LISTAS} == dict.fromkeys(LISTAS)
+    obtido, esperado = banco['listas'], _ler_produtos_alvo()['listas']
+    quantos = {n: (sum(obtido[n].values()) if isinstance(obtido[n], Counter) else len(obtido[n]),
+                   sum(esperado[n].values()) if isinstance(esperado[n], Counter) else len(esperado[n]))
+               for n in ('barras', 'enderecos', 'similares', 'xml')}
+    print(f'\nlistas (motor, alvo): {quantos}')
+    assert obtido['barras'] == esperado['barras']  # (produto, código, principal) -> sequência
+    assert obtido['enderecos'] == esperado['enderecos']
+    assert obtido['similares'] == esperado['similares']
+    assert obtido['xml'] == esperado['xml']
+    # estrela: nenhuma linha nos dois sentidos
+    assert not {(b, a) for a, b in obtido['sentidos']} & obtido['sentidos']
+    # nenhum código de barras igual ao código interno de outro produto
+    codigos = {}
+    for pid, l in banco['TB_PRODUTO'].items():
+        codigos.setdefault(l['PRD_CODIGO'].rstrip(), set()).add(pid)
+    assert [(p, v) for p, v, _ in obtido['barras'] if codigos.get(v.rstrip(), set()) - {p}] == []
+    # IDs substitutos: iguais aos do migrador quando a numeração coincide (só informativo)
+    print(f"PEND_ID iguais: {obtido['pend_id'] == esperado['pend_id']}; "
+          f"PRDS_ID iguais: {obtido['prds_id'] == esperado['prds_id']}")
+    avisos = primeiro['codigos_fornecedor'].avisos
+    print(f'avisos de codigos_fornecedor: {len(avisos)}')
+
+
+def test_listas_segunda_vez_nao_grava(carga_produtos):
+    ciclos, _, _, _ = carga_produtos
+    for ciclo in ciclos[1:]:
+        assert {n: (ciclo[n].erro, ciclo[n].inseridos, ciclo[n].atualizados, ciclo[n].excluidos) for n in LISTAS} == \
+            dict.fromkeys(LISTAS, (None, 0, 0, 0))
+    assert ciclos[1]['codigos_barras'].lidos == 0  # assinatura igual: nem abre o DBF
+    assert ciclos[2]['codigos_barras'].lidos == 16470  # o completo relê e compara, sem gravar
+
+
+def test_codigo_de_barras_do_usuario_fica(banco_proprio, tmp_path):
+    """Código de barras incluído à mão que não é código interno de outro produto continua depois de um ciclo
+    completo; o que é igual ao código interno de outro produto vai para a referência (regra do banco inteiro)."""
+    preset = _preset(APOIO + ('fornecedores', 'produtos', 'codigos_barras'))
+    estado = Estado(tmp_path / 'estado.sqlite')
+    upsystem = UpSystem(**banco_proprio)
+    origem = OrigemDbf(PASTA_DBF)
+
+    def ler():
+        sessao = upsystem.abrir()
+        try:
+            barras = set(sessao.ler('TB_PROD_CODIGO_BARRAS', ['PRDC_PRODUTO', 'PRDC_COD_BARRAS'], []))
+            ref = sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_REFERENCIA'], {'PRD_ID': 2})
+            return {(p, v.rstrip()) for p, v in barras}, next(iter(ref.values()))['PRD_REFERENCIA']
+        finally:
+            sessao.fechar()
+    try:
+        assert all(r.erro is None for r in executar_ciclo(preset, origem, upsystem.abrir, estado))
+        antes, ref_antes = ler()
+        assert (2, 'DIGITADO 123') not in antes and (2, '3') not in antes
+        sessao = upsystem.abrir()
+        try:
+            for codigo in ('DIGITADO 123', '3'):  # '3' é o código interno do produto 3
+                sessao.inserir('TB_PROD_CODIGO_BARRAS', {'PRDC_PRODUTO': 2, 'PRDC_COD_BARRAS': codigo,
+                                                         'PRDC_SEQUENCIA': 99, 'PRDC_PRINCIPAL': 'N'})
+            sessao.commit()
+        finally:
+            sessao.fechar()
+        completo = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado, completa=True)}
+        depois, ref_depois = ler()
+    finally:
+        estado.close()
+    r = completo['codigos_barras']
+    assert (r.erro, r.inseridos, r.atualizados, r.excluidos) == (None, 0, 1, 1)
+    assert r.avisos == ['1 código de barras igual ao código interno de outro produto foi para a referência']
+    assert depois == antes | {(2, 'DIGITADO 123')}
+    assert ref_depois == ' / '.join(x for x in (ref_antes, '3') if x)
 
 
 def _venda(pasta: Path) -> dict[int, Decimal]:

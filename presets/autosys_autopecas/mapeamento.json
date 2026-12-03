@@ -212,5 +212,57 @@
       {"destino": "TB_PRODUTO_ESTOQUE.PRDE_ESTOQUE_NF", "origem": null, "regra": "so_inclusao"},
       {"destino": "TB_PRODUTO_ESTOQUE.PRDE_CUSTO_MEDIO", "origem": null, "regra": "so_inclusao"}
     ]
+  },
+  "codigos_barras": {
+    "tipo": "lista",
+    "tabela_origem": "ESTOQUE",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PROD_CODIGO_BARRAS",
+    "chave_destino": ["PRDC_PRODUTO", "PRDC_COD_BARRAS"],
+    "depende_de": ["produtos"],
+    "campos": [
+      {"destino": "PRDC_SEQUENCIA", "origem": null, "regra": "so_inclusao"},
+      {"destino": "PRDC_PRINCIPAL", "origem": null, "regra": "so_inclusao"}
+    ]
+  },
+  "localizacao": {
+    "tipo": "lista",
+    "tabela_origem": "ESTOQUE",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PRODUTO_ENDERECO",
+    "chave_destino": ["PEND_PRODUTO", "PEND_ENDERECO"],
+    "coluna_id": "PEND_ID",
+    "depende_de": ["produtos", "enderecos"],
+    "campos": [
+      {"destino": "PEND_VARIACAO", "origem": null, "regra": "so_inclusao"},
+      {"destino": "PEND_PRINCIPAL", "origem": null, "regra": "so_inclusao"},
+      {"destino": "PEND_EMPRESA", "origem": null, "regra": "so_inclusao"}
+    ]
+  },
+  "similares": {
+    "tipo": "lista",
+    "tabela_origem": "ESTOQUE",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PRODUTO_SIMILAR",
+    "chave_destino": ["PRDS_PRODUTO", "PRDS_SIMILAR"],
+    "coluna_id": "PRDS_ID",
+    "depende_de": ["produtos"],
+    "campos": []
+  },
+  "codigos_fornecedor": {
+    "tipo": "lista",
+    "tabela_origem": "PROD_XML",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PROD_XML_IMPORTADO",
+    "chave_destino": ["PXI_PRODUTO", "PXI_EMITENTE", "PXI_COD_PROD_EMIT", "PXI_UN_EMIT"],
+    "depende_de": ["produtos", "fornecedores"],
+    "campos": [
+      {"destino": "PXI_EMPRESA", "origem": null, "regra": "so_inclusao"},
+      {"destino": "PXI_UN", "origem": null, "regra": "so_inclusao"}
+    ]
   }
 }

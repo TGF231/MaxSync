@@ -36,7 +36,11 @@ class Contexto:
         self._ids_estado: dict[str, dict[tuple, int]] = {}  # o estado não muda durante o ciclo
         self._usados_estado: dict[str, set[int]] = {}
         self._ocupados: dict[tuple[str, str], set] = {}  # (tabela, coluna) -> IDs do destino, lidos em bloco
-        self.inseridos = 0  # linhas e campos gravados por `garantir` (somados ao resultado do ciclo)
+        # linhas e campos gravados fora da diferença do motor (`garantir`, regras como `depois_das_listas`),
+        # somados ao resultado do ciclo
+        self.inseridos = 0
+        self.atualizados = 0
+        self.excluidos = 0
         self.campos = 0
 
     def registros(self, ent_nome: str) -> dict[tuple, dict]:
@@ -51,6 +55,14 @@ class Contexto:
                 esp.update(self._lidos)
             self._espelhos[ent_nome] = esp
         return self._espelhos[ent_nome]
+
+    def espelho_anterior(self, ent_nome: str) -> dict[tuple, dict]:
+        """Espelho persistido, como estava antes deste ciclo (sem o que foi lido agora)."""
+        return self._estado.espelho(ent_nome)
+
+    def historico(self, tabela: str, chave: tuple, campo: str, antes, depois) -> None:
+        """Registra no histórico do ciclo uma gravação feita pelas regras (vale só se o ciclo for aplicado)."""
+        self._lote.alteracao(tabela, chave, campo, antes, depois)
 
     def _do_estado(self, tipo: str) -> dict[tuple, int]:
         if tipo not in self._ids_estado:

@@ -19,7 +19,9 @@ from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
+from sincronizador.motor import contexto
 from sincronizador.motor.ciclo import campos_lidos_padrao, desejados_padrao
+from sincronizador.motor.valores import canonico, vazio
 
 _CAMPOS_ENDERECO = ['CODIGO', 'LOCALIZA', 'DT_UPGRADE']
 _ENDERECO_PESSOA = ['ENDERECO', 'NUM_END', 'COMPLEMENT', 'BAIRRO', 'CIDADE', 'UF', 'CID_IBGE', 'CEP', 'TELEFONE',
@@ -41,6 +43,8 @@ _CAMPOS_CLIENTE = ['CODIGO', 'TIPOPESSOA', 'NOME', 'APELIDO', 'CPF', 'IDENTIDADE
 def campos_lidos(ent) -> list[str]:
     if ent.nome == 'produtos':
         return list(_CAMPOS_PRODUTO)
+    if ent.nome in _CAMPOS_LISTA:
+        return list(_CAMPOS_LISTA[ent.nome])
     if ent.nome == 'enderecos':
         return list(_CAMPOS_ENDERECO)
     if ent.nome == 'fornecedores':
@@ -370,6 +374,8 @@ def desejados(ent, ctx, alterados: set[tuple]) -> dict[tuple, dict]:
         return _fornecedores(ctx, alterados)
     if ent.nome == 'clientes':
         return _clientes(ctx, alterados)
+    if ent.nome in _LISTAS:
+        return _LISTAS[ent.nome](ctx, alterados)
     saida = desejados_padrao(ent, ctx, alterados, _CALCULADOS)
     if ent.nome in ('marcas', 'grupos'):  # ID_MARCA / CODIGO
         return dict(sorted(saida.items(), key=lambda item: item[0]))
@@ -753,3 +759,238 @@ def _produtos(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
                                                ctx.id_conhecido('produtos', n['IDENT']) is None,
                                                f"suplente {n['IDENT'][1]} do produto {n['SUPLENTE_DE']}")
     return saida
+
+
+# ---------------------------------------------------------------- listas do produto
+# Campos que decidem os suplentes e os grupos de similares (`suplentes_e_similares`)
+_CAMPOS_SUPLENTE = ['CODIGO', 'CODBARRA', 'REFERENCIA', 'NUM_FABRIC', *_SUPLENTES]
+# Campos de ESTOQUE.DBF (ou PROD_XML.DBF) que cada lista lê e guarda no próprio espelho: a mudança de um deles
+# torna o dono alterado. Códigos de barras: todos os campos que `campos_codigo_barras` pode citar.
+_CAMPOS_LISTA = {
+    'codigos_barras': ['CODIGO', 'CODBARRA', 'REFERENCIA', 'NUM_FABRIC', 'NORIGINAL', *_SUPLENTES, 'DT_UPGRADE'],
+    'localizacao': [*_CAMPOS_SUPLENTE, 'LOCALIZA', 'DT_UPGRADE'],
+    'similares': [*_CAMPOS_SUPLENTE, 'DT_UPGRADE'],
+    'codigos_fornecedor': ['CODIGO', 'FORNECEDOR', 'PROD_SIST', 'PROD_FORN', 'DT_UPGRADE'],
+}
+_TAMANHO_REFERENCIA = 100  # PRD_REFERENCIA VARCHAR(100)
+
+
+def _internos_destino(ctx) -> dict[str, int | tuple]:
+    """Código interno normalizado (`chave_codigo`) -> PRD_ID, de todos os produtos do UpSystem: o PRD_CODIGO que o
+    produto tem no destino (o suplente recodificado para 'S<ID>' conta com esse código). Código de mais de um
+    produto -> marcador que nunca é um PRD_ID (é sempre "de outro produto"), como o EXISTS do EXECUTE BLOCK."""
+    if 'internos_destino' not in ctx.cache:
+        internos: dict[str, int | tuple] = {}
+        for pid, codigo in _codigos_destino(ctx).items():
+            if codigo:
+                k = chave_codigo(codigo, ctx.parametros)
+                internos[k] = ('varios',) if k in internos else pid
+        ctx.cache['internos_destino'] = internos
+    return ctx.cache['internos_destino']
+
+
+def _barras_atuais(ctx, donos: list[int]) -> dict[int, dict]:
+    """Códigos de barras atuais de cada produto: {PRD_ID: {código canônico: sequência}}. Poucos produtos: uma
+    leitura por produto; muitos: a tabela uma vez só."""
+    chave = ['PRDC_PRODUTO', 'PRDC_COD_BARRAS']
+    if len(donos) > contexto.LIMITE_EM_BLOCO:
+        linhas = ctx.sessao.ler('TB_PROD_CODIGO_BARRAS', chave, ['PRDC_SEQUENCIA']).items()
+    else:
+        linhas = [item for d in donos for item in
+                  ctx.sessao.ler('TB_PROD_CODIGO_BARRAS', chave, ['PRDC_SEQUENCIA'], {'PRDC_PRODUTO': d}).items()]
+    atuais: dict[int, dict] = {}
+    for (pid, codigo), linha in linhas:
+        atuais.setdefault(canonico(pid), {})[canonico(codigo)] = linha['PRDC_SEQUENCIA'] or 0
+    return atuais
+
+
+def _codigos_barras(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
+    """`codigos_barras` de cada produto do Autosys alterado (o suplente não tem códigos de barras): um item por
+    valor, PRINCIPAL 'S' no primeiro campo de `campos_codigo_barras`; o valor igual ao código interno de outro
+    produto do UpSystem fica fora (está na referência). Item novo: a maior sequência do produto + 1 (num banco
+    limpo, 1..n como no migrador)."""
+    par = ctx.parametros
+    espelho = ctx.espelho('codigos_barras')
+    internos = _internos_destino(ctx)
+    donos = [k for k in sorted(alterados) if k in espelho]
+    ids = {k: ctx.id_conhecido('produtos', k) for k in donos}
+    atuais = _barras_atuais(ctx, [i for i in ids.values() if i is not None])
+    primeiro = par['campos_codigo_barras'][0]
+    saida: dict[tuple, dict] = {}
+    for k in donos:
+        pid = ids[k]
+        barras, _ = codigos_barras(espelho[k], pid, internos, par)
+        existentes = atuais.get(canonico(pid), {})
+        seq = max(existentes.values(), default=0)
+        itens = {}
+        for campo, v in barras:
+            if canonico(v) in existentes:
+                seq_item = existentes[canonico(v)]
+            else:
+                seq += 1
+                seq_item = seq
+            itens[(v,)] = {'PRDC_SEQUENCIA': seq_item, 'PRDC_PRINCIPAL': 'S' if campo == primeiro else 'N'}
+        saida[k] = itens
+    return saida
+
+
+def _novos_suplentes(espelho: dict, parametros: dict) -> tuple[list[dict], list[list[tuple]]]:
+    return suplentes_e_similares(list(espelho.values()), parametros) if espelho else ([], [])
+
+
+def _localizacao(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
+    """TB_PRODUTO_ENDERECO de cada produto alterado e de cada suplente (réplica do produto que o cita, com a
+    mesma LOCALIZA) cujo produto mudou ou que é novo. Ordem do migrador: produtos, depois suplentes."""
+    par = ctx.parametros
+    agora = ctx.espelho('localizacao')
+    novos, _ = _novos_suplentes(agora, par)
+    antes = {n['IDENT']: n['SUPLENTE_DE'] for n in _novos_suplentes(ctx.espelho_anterior('localizacao'), par)[0]}
+    linha = {'PEND_VARIACAO': 0, 'PEND_PRINCIPAL': 'S', 'PEND_EMPRESA': par['empresa']}
+    saida: dict[tuple, dict] = {}
+
+    def incluir(ident: tuple, p: dict) -> None:
+        if not p['LOCALIZA']:
+            saida[ident] = {}
+            return
+        end = ctx.id_conhecido('enderecos', (p['LOCALIZA'],))
+        if end is None:
+            ctx.aviso(f"produto {ident[-1]}: endereço '{p['LOCALIZA']}' sem cadastro no UpSystem; localização "
+                      'não sincronizada')
+            return
+        saida[ident] = {(end,): dict(linha)}
+
+    for k, p in agora.items():
+        if k in alterados:
+            incluir(k, p)
+    for n in novos:
+        if (n['SUPLENTE_DE'],) in alterados or antes.get(n['IDENT']) != n['SUPLENTE_DE']:
+            incluir(n['IDENT'], n)
+    return saida
+
+
+def _similares(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
+    """Grupos de `suplentes_e_similares` sobre o espelho inteiro, gravados em estrela: o primeiro do grupo tem uma
+    linha para cada um dos outros, e os outros não têm linha (nunca nos dois sentidos, senão a consulta recursiva
+    da tela de similares do UpSystem estoura). Donos afetados: todo produto de um grupo (de antes ou de agora) que
+    tem um produto alterado, e os alterados — o antigo primeiro sem grupo fica sem linhas."""
+    par = ctx.parametros
+    _, grupos = _novos_suplentes(ctx.espelho('similares'), par)
+    _, grupos_antes = _novos_suplentes(ctx.espelho_anterior('similares'), par)
+    afetados = set(alterados)
+    for g in grupos_antes + grupos:
+        if not alterados.isdisjoint(g):
+            afetados.update(g)
+    saida: dict[tuple, dict] = {}
+    for raiz, *outros in grupos:
+        if raiz not in afetados:
+            continue
+        itens = {}
+        for o in outros:
+            oid = ctx.id_conhecido('produtos', o)
+            if oid is None:
+                ctx.aviso(f'similar {_rotulo(o)} do produto {_rotulo(raiz)} sem cadastro no UpSystem; não ligado')
+                continue
+            itens[(oid,)] = {}
+        saida[raiz] = itens
+    for k in sorted(afetados, key=lambda k: (k[0] == 'S', k)):
+        saida.setdefault(k, {})
+    return saida
+
+
+def _rotulo(ident: tuple) -> str:
+    return f'{ident[1]} (suplente)' if ident[0] == 'S' else str(ident[0])
+
+
+def _codigos_fornecedor(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
+    """`Carga.produtos`, PROD_XML -> TB_PROD_XML_IMPORTADO. Donos afetados: o PROD_SIST de cada registro alterado,
+    o de agora e o de antes do ciclo (o registro pode ter mudado de produto); cada um recebe todos os códigos do
+    produto no espelho inteiro. Repetidos (FORNECEDOR, PROD_FORN, PROD_SIST) entram uma vez; registro em branco ou
+    sem produto/fornecedor/código fica de fora com aviso, como no migrador."""
+    agora, antes = ctx.espelho('codigos_fornecedor'), ctx.espelho_anterior('codigos_fornecedor')
+    donos = {esp[k]['PROD_SIST'] for k in alterados for esp in (agora, antes) if k in esp}
+    produtos = ctx.espelho('produtos')
+    empresa = ctx.parametros['empresa']
+    saida: dict[tuple, dict] = {}
+    feitos = set()
+    for k, x in agora.items():
+        if k not in alterados and x['PROD_SIST'] not in donos:
+            continue
+        chave = (x['FORNECEDOR'], x['PROD_FORN'], x['PROD_SIST'])
+        if chave in feitos:
+            continue
+        feitos.add(chave)
+        if not any(chave):
+            ctx.aviso('PROD_XML: registro em branco ignorado')
+            continue
+        p = produtos.get((x['PROD_SIST'],))
+        emitente = ctx.id_conhecido('fornecedores', (x['FORNECEDOR'],)) if x['FORNECEDOR'] else None
+        if p is None or emitente is None or not x['PROD_FORN']:
+            ctx.aviso(f'PROD_XML {x["CODIGO"]}: fornecedor {x["FORNECEDOR"]} / produto {x["PROD_SIST"]} '
+                      f'/ código "{x["PROD_FORN"]}" sem correspondente; não migrado')
+            continue
+        un = p['UNIDADE'].upper()
+        saida.setdefault((x['PROD_SIST'],), {})[(emitente, x['PROD_FORN'], un)] = {'PXI_EMPRESA': empresa,
+                                                                                   'PXI_UN': un}
+    for d in donos:
+        if d is not None:
+            saida.setdefault((d,), {})
+    return saida
+
+
+_LISTAS = {'codigos_barras': _codigos_barras, 'localizacao': _localizacao, 'similares': _similares,
+           'codigos_fornecedor': _codigos_fornecedor}
+
+
+def depois_das_listas(ent, ctx, sessao) -> list[str]:
+    """Ao fim de `codigos_barras`, no banco inteiro (como o EXECUTE BLOCK de `atualizacao_2026-12-03.sql`): o código
+    de barras igual ao PRD_CODIGO de outro produto vai para a referência do produto (com `separador_referencia`,
+    sem repetir) e é excluído, mesmo que tenha sido incluído à mão; a busca do UpSystem acharia este produto no
+    lugar do outro. Se não couber na referência, o código fica e vai para o aviso."""
+    if ent.nome != 'codigos_barras':
+        return []
+    par = ctx.parametros
+    sep = par['separador_referencia']
+    produtos = sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_CODIGO', 'PRD_REFERENCIA'])
+    donos_codigo: dict[str, set] = {}
+    por_id: dict = {}
+    for (emp, pid), l in produtos.items():
+        por_id[canonico(pid)] = (emp, pid, l)
+        if not vazio(l['PRD_CODIGO']):
+            donos_codigo.setdefault(chave_codigo(l['PRD_CODIGO'], par), set()).add(canonico(pid))
+    barras = sessao.ler('TB_PROD_CODIGO_BARRAS', ['PRDC_PRODUTO', 'PRDC_COD_BARRAS'], [])
+    referencias: dict = {}  # PRD_ID canônico -> referência nova
+    movidos, sem_espaco = 0, []
+    for (pid, v) in barras:
+        if vazio(v) or not (donos_codigo.get(chave_codigo(v, par), set()) - {canonico(pid)}):
+            continue
+        p = por_id.get(canonico(pid))
+        if p is None:
+            continue
+        valor = str(v).strip()
+        ref = referencias.get(canonico(pid), (p[2]['PRD_REFERENCIA'] or '').rstrip())
+        partes = [x.strip() for x in ref.split(sep)] if ref.strip() else []
+        if valor not in partes:
+            nova = valor if not ref.strip() else ref + sep + valor
+            if len(nova) > _TAMANHO_REFERENCIA:
+                sem_espaco.append(f'{valor} (produto {pid})')
+                continue
+            referencias[canonico(pid)] = nova
+        sessao.excluir('TB_PROD_CODIGO_BARRAS', {'PRDC_PRODUTO': pid, 'PRDC_COD_BARRAS': v})
+        ctx.historico('TB_PROD_CODIGO_BARRAS', (pid, valor), '<item>', valor, None)
+        ctx.excluidos += 1
+        movidos += 1
+    for pid_c, nova in referencias.items():
+        emp, pid, l = por_id[pid_c]
+        sessao.atualizar('TB_PRODUTO', {'PRD_EMPRESA': emp, 'PRD_ID': pid}, {'PRD_REFERENCIA': nova})
+        ctx.historico('TB_PRODUTO', (pid,), 'PRD_REFERENCIA', l['PRD_REFERENCIA'], nova)
+        ctx.atualizados += 1
+        ctx.campos += 1
+    avisos = []
+    if movidos:
+        qtd = '1 código de barras igual' if movidos == 1 else f'{movidos} códigos de barras iguais'
+        avisos.append(f'{qtd} ao código interno de outro produto {"foi" if movidos == 1 else "foram"} para a '
+                      'referência')
+    if sem_espaco:
+        avisos.append('Código de barras igual ao código interno de outro produto mantido (não cabe na referência): '
+                      + ', '.join(sem_espaco))
+    return avisos

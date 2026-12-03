@@ -8,7 +8,7 @@ histórico). Simulação e erro desfazem o destino e não aplicam o lote.
 
 Lista (`tipo='lista'`): a mesma leitura; `desejados()` devolve `{dono: {item: linha}}` e, para
 cada dono afetado, inclui o item desejado ausente, remove só o item próprio (incluído pelo motor)
-que deixou de ser desejado e nunca mexe no item do usuário. Ao fim, `regras.depois_das_listas`.
+que deixou de ser desejado e nunca mexe no item do usuário. Ao fim, `regras.depois_das_listas(ent, ctx, sessao)`.
 
 Várias tabelas (`tabela_destino` lista): `desejados()` devolve `{identidade: {tabela: linha}}`; um só ID
 por identidade, que vai na última coluna da chave de cada tabela; cada tabela é lida e gravada à parte.
@@ -269,26 +269,45 @@ def _gravar_varias_tabelas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, 
             res.campos += len(gravar)
 
 
+def _itens_atuais(ent: Entidade, sessao: Sessao, colunas: list[str], donos_ids: list):
+    """Itens atuais de cada dono: {dono canônico: {chave canônica: (chave como o banco a tem, linha)}}. Poucos
+    donos: uma leitura por dono (sob demanda); acima de `contexto.LIMITE_EM_BLOCO`: a tabela uma vez só."""
+    col_dono = ent.chave_destino[0]
+    if len(donos_ids) <= _contexto.LIMITE_EM_BLOCO:
+        return lambda dono_id: {_canonica(k): (k, linha) for k, linha in
+                                sessao.ler(ent.tabela_destino, ent.chave_destino, colunas, {col_dono: dono_id}).items()}
+    por_dono: dict = {}
+    for k, linha in sessao.ler(ent.tabela_destino, ent.chave_destino, colunas).items():
+        por_dono.setdefault(canonico(k[0]), {})[_canonica(k)] = (k, linha)
+    return lambda dono_id: por_dono.get(canonico(dono_id), {})
+
+
 def _gravar_listas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict[tuple, dict]], sessao: Sessao,
                    estado: Estado, lote: Lote, res: Resultado) -> None:
     """Para cada dono afetado: inclui o item desejado ausente, remove o próprio que deixou de ser
-    desejado e nunca mexe no item que não é próprio (incluído pelo usuário)."""
+    desejado e nunca mexe no item que não é próprio (incluído pelo usuário). Com `coluna_id`, o item
+    incluído recebe maior+1 (lido uma vez por ciclo), na ordem de `desejados`."""
     pai = ent.depende_de[0]
     tabela = ent.tabela_destino
-    col_dono = ent.chave_destino[0]
     colunas = [c.destino for c in ent.campos if c.ligado]
-    proprios = estado.proprios(ent.nome)
-    for dono, itens in desejados.items():
+    meus_por_dono: dict = {}
+    for p in estado.proprios(ent.nome):
+        meus_por_dono.setdefault(canonico(p[0]), {})[_canonica(p)] = p
+    donos = {}
+    for dono in desejados:
         dono_id = ctx.id_conhecido(pai, dono)
         if dono_id is None:
             ctx.aviso(f'Dono {_texto_chave(dono)} de {ent.nome} sem cadastro no UpSystem: lista não sincronizada')
-            continue
+        else:
+            donos[dono] = dono_id
+    ler_atuais = _itens_atuais(ent, sessao, colunas, list(donos.values()))
+    proximo_id = None
+    for dono, dono_id in donos.items():
+        itens = desejados[dono]
         # chaves comparadas na forma canônica (padding de CHAR, Decimal do driver); o que vai
         # para atualizar/excluir é a chave como o banco a tem
-        atuais = {_canonica(k): (k, linha) for k, linha in
-                  sessao.ler(tabela, ent.chave_destino, colunas, {col_dono: dono_id}).items()}
-        dono_c = canonico(dono_id)
-        meus = {_canonica(p): p for p in proprios if canonico(p[0]) == dono_c}
+        atuais = ler_atuais(dono_id)
+        meus = meus_por_dono.get(canonico(dono_id), {})
         desejados_c = set()
         for item, desejado in itens.items():
             chave = (dono_id, *item)
@@ -301,6 +320,11 @@ def _gravar_listas(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict[tup
             chave_banco, atual = atuais.get(chave_c, (chave, None))
             gravar = decidir(ent.campos, {**desejado, **chave_dest}, atual)
             if atual is None:
+                if ent.coluna_id:
+                    if proximo_id is None:
+                        proximo_id = sessao.maior(tabela, ent.coluna_id) + 1
+                    gravar = {**gravar, ent.coluna_id: proximo_id}
+                    proximo_id += 1
                 sessao.inserir(tabela, {**gravar, **chave_dest})
                 res.inseridos += 1
             elif gravar:
@@ -366,12 +390,14 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
         if lista:
             _gravar_listas(ent, ctx, desejados, sessao, estado, lote, res)
             if hasattr(regras, 'depois_das_listas'):
-                ctx.avisos.extend(regras.depois_das_listas(ctx, sessao) or [])
+                ctx.avisos.extend(regras.depois_das_listas(ent, ctx, sessao) or [])
         elif varias:
             _gravar_varias_tabelas(ent, ctx, desejados, sessao, lote, res)
         else:
             _gravar_cadastro(ent, ctx, desejados, sessao, lote, res)
         res.inseridos += ctx.inseridos  # registros auxiliares de `ctx.garantir`
+        res.atualizados += ctx.atualizados  # e gravações das regras (ex.: `depois_das_listas`)
+        res.excluidos += ctx.excluidos
         res.campos += ctx.campos
 
         for chave, valores in leitura.lidos.items():

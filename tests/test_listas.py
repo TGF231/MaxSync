@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from dataclasses import replace
+
+from sincronizador.motor import contexto
 from sincronizador.motor.ciclo import sincronizar_entidade
 from sincronizador.motor.destino.memoria import SessaoMemoria
 from sincronizador.motor.estado import Estado
@@ -169,8 +172,8 @@ def test_dono_sem_cadastro_avisa(amb):
 def test_depois_das_listas_roda_antes_do_commit(amb, monkeypatch):
     chamadas = []
 
-    def depois_das_listas(ctx, sessao):
-        chamadas.append(ctx)
+    def depois_das_listas(ent, ctx, sessao):
+        chamadas.append(ent.nome)
         sessao.inserir(BARRAS, {'ID_PRODUTO': 99, 'PBAR_CODIGO': 'DA REGRA'})
         return ['1 código corrigido']
     monkeypatch.setattr(amb.preset.regras, 'depois_das_listas', depois_das_listas, raising=False)
@@ -178,10 +181,10 @@ def test_depois_das_listas_roda_antes_do_commit(amb, monkeypatch):
     r = amb.ciclo('produtos')
     assert r.erro is None and chamadas == []  # só ao fim de uma lista
     r = amb.ciclo(simular=True)
-    assert r.simulado and r.avisos == ['1 código corrigido'] and len(chamadas) == 1
+    assert r.simulado and r.avisos == ['1 código corrigido'] and chamadas == ['codigos']
     assert amb.codigos() == []  # simulação desfaz também o que a regra fez
     r = amb.ciclo()
-    assert r.erro is None and r.avisos == ['1 código corrigido'] and len(chamadas) == 2
+    assert r.erro is None and r.avisos == ['1 código corrigido'] and chamadas == ['codigos', 'codigos']
     amb.sessao.rollback()  # já houve commit
     assert amb.codigos() == [(1, '789A', 'S'), (99, 'DA REGRA', None)]
 
@@ -234,3 +237,65 @@ def test_chave_decimal_no_destino_casa_com_inteiro(amb):
     assert r.erro is None and (r.inseridos, r.atualizados, r.excluidos) == (0, 0, 1)
     assert amb.sessao.comandos == [('excluir', BARRAS, {'ID_PRODUTO': Decimal('1'), 'PBAR_CODIGO': '789B'})]
     assert amb.estado.proprios('codigos') == {(1, '789A')}
+
+
+def test_coluna_id_numera_inclusoes_em_ordem(amb):
+    """`coluna_id`: o item novo recebe maior+1 (lido uma vez por ciclo), na ordem de `desejados` (dono, item);
+    a coluna não faz parte da chave do item."""
+    amb.preset.entidades['codigos'] = replace(amb.preset.entidades['codigos'], coluna_id='PBAR_ID')
+    amb.sessao.tabelas[BARRAS] = [{'ID_PRODUTO': 9, 'PBAR_CODIGO': 'DO USUARIO', 'PBAR_ID': 40}]
+    amb.sessao.commit()
+    maiores = []
+    maior = amb.sessao.maior
+    amb.sessao.maior = lambda t, c: maiores.append((t, c)) or maior(t, c)
+    amb.gravar([_reg(1, '789A', '789B'), _reg(2, '789C')])
+    r = amb.sincronizar()
+    assert r.erro is None and r.inseridos == 3
+    assert maiores == [(BARRAS, 'PBAR_ID')]
+    ids = {(l['ID_PRODUTO'], l['PBAR_CODIGO']): l['PBAR_ID'] for l in amb.sessao.tabelas[BARRAS]}
+    assert ids == {(9, 'DO USUARIO'): 40, (1, '789A'): 41, (1, '789B'): 42, (2, '789C'): 43}
+    assert amb.estado.proprios('codigos') == {(1, '789A'), (1, '789B'), (2, '789C')}
+    assert ('PBAR_ID', 41) in {(h['campo'], h['depois']) for h in amb.estado.historico() if h['chave'] == (1, '789A')}
+    # item já presente não muda de ID; o novo continua a numeração
+    amb.gravar([_reg(1, '789A', '789N', dt='20261203100000'), _reg(2, '789C')])
+    r = amb.ciclo()
+    assert r.erro is None and (r.inseridos, r.excluidos) == (1, 1)
+    ids = {(l['ID_PRODUTO'], l['PBAR_CODIGO']): l['PBAR_ID'] for l in amb.sessao.tabelas[BARRAS]}
+    assert ids == {(9, 'DO USUARIO'): 40, (1, '789A'): 41, (1, '789N'): 44, (2, '789C'): 43}
+
+
+def test_lista_em_bloco_da_o_mesmo_resultado(tmp_path, monkeypatch):
+    """Muitos donos: a tabela da lista é lida uma vez só, com o mesmo resultado da leitura por dono."""
+    resultados = {}
+    for nome, limite in (('por_dono', 1000), ('em_bloco', 1)):
+        monkeypatch.setattr(contexto, 'LIMITE_EM_BLOCO', limite)
+        pasta = tmp_path / nome / 'dbf'
+        pasta.mkdir(parents=True)
+        preset = carregar_preset(PRESETS / 'teste_lista')
+        origem = OrigemDbf(pasta)
+        estado = Estado(tmp_path / nome / 'estado.db')
+        sessao = SessaoMemoria(chaves={PRODUTO: ['ID_PRODUTO'], BARRAS: ['ID_PRODUTO', 'PBAR_CODIGO']})
+        try:
+            gravar_dbf(pasta / 'PRODUTOS.DBF', CAMPOS, [_reg(1, '789A', '789B'), _reg(2, '789C'), _reg(3, '789D')])
+            os.utime(pasta / 'PRODUTOS.DBF', (1_700_000_000, 1_700_000_000))
+            for ent in ('produtos', 'codigos'):
+                assert sincronizar_entidade(preset, ent, origem, sessao, estado).erro is None
+            sessao.inserir(BARRAS, {'ID_PRODUTO': 2, 'PBAR_CODIGO': 'DO USUARIO', 'PBAR_PRINCIPAL': 'N'})
+            sessao.commit()
+            sessao.comandos.clear()
+            leituras = []
+            ler = sessao.ler
+            sessao.ler = lambda t, ch, co=None, f=None: leituras.append((t, f)) or ler(t, ch, co, f)
+            gravar_dbf(pasta / 'PRODUTOS.DBF', CAMPOS, [_reg(1, '789A', dt='20261203100000'),
+                                                        _reg(2, '789X', dt='20261203100000'), _reg(3, '789D')])
+            os.utime(pasta / 'PRODUTOS.DBF', (1_700_000_100, 1_700_000_100))
+            r = sincronizar_entidade(preset, 'codigos', origem, sessao, estado)
+            assert r.erro is None
+            resultados[nome] = (sessao.comandos, sorted((l['ID_PRODUTO'], l['PBAR_CODIGO']) for l in sessao.tabelas[BARRAS]),
+                                estado.proprios('codigos'), (r.inseridos, r.excluidos), leituras)
+        finally:
+            estado.close()
+    *iguais, leituras = resultados['por_dono']
+    assert resultados['em_bloco'][:-1] == tuple(iguais)
+    assert leituras == [(BARRAS, {'ID_PRODUTO': 1}), (BARRAS, {'ID_PRODUTO': 2})]
+    assert resultados['em_bloco'][-1] == [(BARRAS, None)]
