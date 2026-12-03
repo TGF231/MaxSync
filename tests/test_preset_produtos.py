@@ -14,34 +14,11 @@ from sincronizador.motor.destino.memoria import SessaoMemoria
 from sincronizador.motor.estado import Estado
 from sincronizador.motor.mapeamento import carregar_preset
 from sincronizador.motor.origem.dbf import OrigemDbf
-from tests.util_dbf import gravar_dbf
+from tests.util_dbf import campos_estoque, gravar_dbf
 
 PRESET = Path(__file__).resolve().parents[1] / 'presets' / 'autosys_autopecas'
 CHAVES = {'TB_PRODUTO': ['PRD_EMPRESA', 'PRD_ID'], 'TB_PRODUTO_TRIBUTO': ['PRDT_EMPRESA', 'PRDT_PRODUTO'],
           'TB_PRODUTO_ESTOQUE': ['PRDE_EMPRESA', 'PRDE_LOCAL', 'PRDE_VARIACAO', 'PRDE_PRODUTO']}
-_NUMEROS = {'CODIGO': (6, 0), 'COD_MARCA': (5, 0), 'PCO_CUSTO': (14, 4), 'PCO_VENDA': (14, 3), 'PCO_COMPRA': (14, 4),
-            'REAL_CUSTO': (14, 4), 'LUCRO': (5, 2), 'MARGEM_MIN': (5, 2), 'COMISSAO': (5, 2), 'MINIMO': (11, 3),
-            'COD_NCM': (8, 0), 'PESO': (12, 3), 'TIPOITEM': (2, 0), 'ORIGEM': (1, 0), 'CST': (3, 0), 'ICMS': (5, 2),
-            'ICMSPERCBC': (16, 2), 'FCP_ALIQ': (8, 4), 'IPI': (12, 4), 'CST_IPI': (2, 0), 'CSTIPIENT': (2, 0),
-            'CST_PIS': (2, 0), 'ALIQPIS': (8, 4), 'CSTCOFINS': (2, 0), 'ALIQCOFINS': (8, 4), 'CSTPISENT': (2, 0),
-            'ALIQPISENT': (8, 4), 'CSTCOFINSE': (2, 0), 'ALICOFINSE': (8, 4), 'CEST': (7, 0), 'ULT_FCOMP': (5, 0),
-            'ESTOQUE': (11, 3), 'PCO_M_CUS': (14, 4)}
-
-
-def _campos(nomes):
-    saida = []
-    for n in nomes:
-        if n in _NUMEROS:
-            saida.append((n, 'N', *_NUMEROS[n]))
-        elif n == 'INATIVO':
-            saida.append((n, 'L', 1))
-        elif n == 'ULT_MOVIM':
-            saida.append((n, 'D', 8))
-        else:
-            saida.append((n, 'C', 60))
-    return saida
-
-
 @pytest.fixture
 def amb(tmp_path):
     preset = carregar_preset(PRESET)
@@ -59,7 +36,7 @@ def amb(tmp_path):
             regs = [{'PRODUTO': f"PECA {r['CODIGO']}", 'UNIDADE': 'UN', 'PCO_VENDA': 10, 'INATIVO': False,
                      'DT_UPGRADE': '20261201100000', 'ESTOQUE': 1, 'PCO_M_CUS': 5, 'ULT_MOVIM': date(2026, 11, 1),
                      **r} for r in registros]
-            caminho = gravar_dbf(tmp_path / 'dbf' / 'ESTOQUE.DBF', _campos(nomes), regs)
+            caminho = gravar_dbf(tmp_path / 'dbf' / 'ESTOQUE.DBF', campos_estoque(nomes), regs)
             Amb._mtime += 10
             os.utime(caminho, (Amb._mtime, Amb._mtime))
 

@@ -419,10 +419,11 @@ def chave_codigo(v, parametros: dict) -> str:
     return v.lstrip("'0") or v if parametros['barras_ignorar_zeros'] else v
 
 
-def codigos_barras(p: dict, ident: tuple, internos: dict, parametros: dict) -> tuple[list, list]:
+def codigos_barras(p: dict, ident, internos: dict, parametros: dict) -> tuple[list, list]:
     """Separa os códigos do produto: (vão para TB_PROD_CODIGO_BARRAS [(campo, valor)], ficam fora [(campo, valor)]).
     Fica fora o valor de `codigos_fora_das_barras` e o igual ao código interno de outro produto (`internos`:
-    código interno normalizado -> identidade), porque a busca do UpSystem acharia este produto no lugar daquele."""
+    código interno normalizado -> produto, de `internos_por_codigo`), porque a busca do UpSystem acharia este
+    produto no lugar daquele."""
     fora_sempre = set(parametros.get('codigos_fora_das_barras', ()))
     barras, fora, vistos = [], [], set()
     for campo in parametros['campos_codigo_barras']:
@@ -573,7 +574,7 @@ def _marca(ctx, p: dict, rot: str, codigo_autosys: int | None, blocos: list) -> 
     return marca
 
 
-def _linha_produto(ctx, p: dict, ident: tuple, codigo: str, internos: dict, novo: bool, rot: str) -> dict:
+def _linha_produto(ctx, p: dict, dono, codigo: str, internos: dict, novo: bool, rot: str) -> dict:
     """Linhas de TB_PRODUTO, TB_PRODUTO_TRIBUTO e (produto novo) TB_PRODUTO_ESTOQUE, como `Carga.produtos`."""
     par = ctx.parametros
     empresa = par['empresa']
@@ -590,7 +591,8 @@ def _linha_produto(ctx, p: dict, ident: tuple, codigo: str, internos: dict, novo
     if p['ULT_FCOMP'] and fornecedor is None:
         blocos.append(('Último fornecedor no Autosys (código sem cadastro em FORNECED.DBF)', str(p['ULT_FCOMP'])))
         ctx.aviso(f"{rot}: fornecedor {p['ULT_FCOMP']} não existe em FORNECED.DBF; foi para a observação")
-    _, fora = codigos_barras(p, ident, internos, par)  # o que fica fora vai para a referência
+    _, fora = codigos_barras(p, dono, internos, par)  # o que fica fora vai para a referência
+    atual = _produtos_destino(ctx).get(dono, (None, None))[1] if isinstance(dono, int) else None
     obs = '\n'.join(f'{r}: {v}' for r, v in blocos)
     comissao = num(p['COMISSAO'])
     un = p['UNIDADE'].upper() or None
@@ -606,7 +608,8 @@ def _linha_produto(ctx, p: dict, ident: tuple, codigo: str, internos: dict, novo
         PRD_COMISSAO_PERC=comissao, PRD_CALCULA_COMISSAO='S' if comissao else 'N',
         PRD_APLICA_DESCONTO='S', PRD_EXPORTAR='S', PRD_SISTEMA='S', PRD_MOEDA=1,
         PRD_ALTERAR_PRECO='S', PRD_APLICAR_TX_SERVICO='S',  # como o UpSystem cadastra um produto novo
-        PRD_DT_CADASTRO=_hoje(), PRD_REFERENCIA=referencia(p, fora, par), PRD_OBSERVACAO=_observacao(ctx, obs),
+        PRD_DT_CADASTRO=_hoje(), PRD_OBSERVACAO=_observacao(ctx, obs),
+        PRD_REFERENCIA=_referencia_mantendo_movidos(referencia(p, fora, par), atual, dono, internos, par),
         PRD_OBS_RESUMIDA=aplic[:200] or None,
         PRD_INFADPROD=' '.join(x for x in (p['OBS_NFE1'], p['OBS_NFE2']) if x)[:500] or None,
         PRD_FRACIONADO=p['FRACIONAR'] or None, PRD_FORNECEDOR=fornecedor)
@@ -634,13 +637,71 @@ def _linha_produto(ctx, p: dict, ident: tuple, codigo: str, internos: dict, novo
     return linhas
 
 
-def _codigos_destino(ctx) -> dict[int, str]:
-    """PRD_ID -> PRD_CODIGO de todos os produtos do UpSystem, lido uma vez por ciclo."""
-    if 'codigos_destino' not in ctx.cache:
-        linhas = ctx.sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_CODIGO'],
+def _produtos_destino(ctx) -> dict[int, tuple[str, str | None]]:
+    """PRD_ID -> (PRD_CODIGO, PRD_REFERENCIA) dos produtos da empresa no UpSystem, lido uma vez por ciclo."""
+    if 'produtos_destino' not in ctx.cache:
+        linhas = ctx.sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_CODIGO', 'PRD_REFERENCIA'],
                                 {'PRD_EMPRESA': ctx.parametros['empresa']})
-        ctx.cache['codigos_destino'] = {int(k[-1]): (l['PRD_CODIGO'] or '').rstrip() for k, l in linhas.items()}
-    return ctx.cache['codigos_destino']
+        ctx.cache['produtos_destino'] = {int(k[-1]): ((l['PRD_CODIGO'] or '').rstrip(), l['PRD_REFERENCIA'])
+                                         for k, l in linhas.items()}
+    return ctx.cache['produtos_destino']
+
+
+def _codigos_destino(ctx) -> dict[int, str]:
+    """PRD_ID -> PRD_CODIGO dos produtos da empresa no UpSystem."""
+    return {pid: c for pid, (c, _) in _produtos_destino(ctx).items()}
+
+
+_TAMANHO_REFERENCIA = 100  # PRD_REFERENCIA VARCHAR(100)
+_VARIOS = ('varios',)  # código interno de mais de um produto: nunca é o próprio produto
+
+
+def internos_por_codigo(ctx, autosys: dict, suplentes: dict) -> dict:
+    """Código interno normalizado (`chave_codigo`) -> produto que o tem, na empresa. É a única regra de "código
+    interno de outro produto": a referência do produto, os códigos de barras e `depois_das_listas` usam esta.
+
+    Produto = PRD_ID, ou a identidade quando ainda não há ID. `autosys` e `suplentes`: {produto: código} calculados
+    pelo preset (substituem o código que esses produtos têm hoje no UpSystem); os demais produtos da empresa no
+    UpSystem (cadastrados à mão) entram com o PRD_CODIGO. Código de mais de um produto -> `_VARIOS`; o código de um
+    produto do Autosys é sempre dele (prevalece, como em `_codigos_suplentes`)."""
+    par = ctx.parametros
+    calculados = set(autosys) | set(suplentes)
+    internos: dict = {}
+
+    def incluir(codigo: str, dono) -> None:
+        if codigo:
+            k = chave_codigo(codigo, par)
+            internos[k] = _VARIOS if internos.get(k, dono) != dono else dono
+
+    for pid, codigo in _codigos_destino(ctx).items():
+        if pid not in calculados:
+            incluir(codigo, pid)
+    for dono, codigo in suplentes.items():
+        incluir(codigo, dono)
+    for dono, codigo in autosys.items():
+        internos[chave_codigo(codigo, par)] = dono
+    return internos
+
+
+def _partes(ref: str | None, sep: str) -> list[str]:
+    return [x.strip() for x in ref.split(sep)] if ref and ref.strip() else []
+
+
+def _referencia_mantendo_movidos(base: str | None, atual: str | None, dono, internos: dict, par: dict) -> str | None:
+    """PRD_REFERENCIA desejada: a do Autosys (`referencia`) mais, na ordem em que estão e sem repetir, as partes da
+    referência atual no UpSystem que são o código interno de outro produto — as que `depois_das_listas` move para
+    lá. O resto digitado à mão segue `origem_prevalece`. Só entra o que cabe em PRD_REFERENCIA, como no gancho."""
+    sep = par['separador_referencia']
+    ref = base or ''
+    partes = _partes(ref, sep)
+    for x in _partes(atual, sep):
+        outro = internos.get(chave_codigo(x, par))
+        if x and x not in partes and outro is not None and outro != dono:
+            nova = ref + sep + x if ref.strip() else x
+            if len(nova) <= _TAMANHO_REFERENCIA:
+                ref = nova
+                partes.append(x)
+    return ref or None
 
 
 def _reservado(codigo: str, ids_suplentes: set[int]) -> int | None:
@@ -745,17 +806,20 @@ def _produtos(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     codigos, recodificados = _codigos_suplentes(ctx, novos, autosys_cod, ids)
     _suplentes_sem_origem(ctx, espelho, novos, alterados)
     autosys = sorted(set(autosys) | _com_codigo_mudado(ctx, espelho, alterados, novos, codigos, recodificados))
-    # código interno -> identidade, um produto por código; o do Autosys prevalece
-    internos = {chave_codigo(codigos[n['IDENT']], par): n['IDENT'] for n in novos}
-    internos.update({chave_codigo(str(c), par): (c,) for (c,) in espelho})
+
+    def produto(ident):  # PRD_ID (dado neste ciclo ou do estado); sem ID, a própria identidade
+        return ids.get(ident) or ctx.id_conhecido('produtos', ident) or ident
+
+    internos = internos_por_codigo(ctx, {produto((c,)): str(c) for (c,) in espelho},
+                                   {produto(n['IDENT']): codigos[n['IDENT']] for n in novos})
 
     saida: dict[tuple, dict] = {}
     for k in autosys:
-        saida[k] = _linha_produto(ctx, espelho[k], k, str(k[0]), internos,
+        saida[k] = _linha_produto(ctx, espelho[k], produto(k), str(k[0]), internos,
                                   ctx.id_conhecido('produtos', k) is None, f'produto {k[0]}')
     for n in novos:
         if n['IDENT'] in entram or n['IDENT'] in recodificados:
-            saida[n['IDENT']] = _linha_produto(ctx, n, n['IDENT'], codigos[n['IDENT']], internos,
+            saida[n['IDENT']] = _linha_produto(ctx, n, produto(n['IDENT']), codigos[n['IDENT']], internos,
                                                ctx.id_conhecido('produtos', n['IDENT']) is None,
                                                f"suplente {n['IDENT'][1]} do produto {n['SUPLENTE_DE']}")
     return saida
@@ -772,21 +836,15 @@ _CAMPOS_LISTA = {
     'similares': [*_CAMPOS_SUPLENTE, 'DT_UPGRADE'],
     'codigos_fornecedor': ['CODIGO', 'FORNECEDOR', 'PROD_SIST', 'PROD_FORN', 'DT_UPGRADE'],
 }
-_TAMANHO_REFERENCIA = 100  # PRD_REFERENCIA VARCHAR(100)
 
 
-def _internos_destino(ctx) -> dict[str, int | tuple]:
-    """Código interno normalizado (`chave_codigo`) -> PRD_ID, de todos os produtos do UpSystem: o PRD_CODIGO que o
-    produto tem no destino (o suplente recodificado para 'S<ID>' conta com esse código). Código de mais de um
-    produto -> marcador que nunca é um PRD_ID (é sempre "de outro produto"), como o EXISTS do EXECUTE BLOCK."""
-    if 'internos_destino' not in ctx.cache:
-        internos: dict[str, int | tuple] = {}
-        for pid, codigo in _codigos_destino(ctx).items():
-            if codigo:
-                k = chave_codigo(codigo, ctx.parametros)
-                internos[k] = ('varios',) if k in internos else pid
-        ctx.cache['internos_destino'] = internos
-    return ctx.cache['internos_destino']
+def _internos_listas(ctx) -> dict:
+    """`internos_por_codigo` nas listas e no gancho: os produtos do Autosys do espelho de `produtos` (que já rodou)
+    e, para os demais (suplentes, cadastrados à mão), o PRD_CODIGO que têm no UpSystem."""
+    if 'internos' not in ctx.cache:
+        autosys = {(ctx.id_conhecido('produtos', (c,)) or (c,)): str(c) for (c,) in ctx.espelho('produtos')}
+        ctx.cache['internos'] = internos_por_codigo(ctx, autosys, {})
+    return ctx.cache['internos']
 
 
 def _barras_atuais(ctx, donos: list[int]) -> dict[int, dict]:
@@ -811,7 +869,7 @@ def _codigos_barras(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     limpo, 1..n como no migrador)."""
     par = ctx.parametros
     espelho = ctx.espelho('codigos_barras')
-    internos = _internos_destino(ctx)
+    internos = _internos_listas(ctx)
     donos = [k for k in sorted(alterados) if k in espelho]
     ids = {k: ctx.id_conhecido('produtos', k) for k in donos}
     atuais = _barras_atuais(ctx, [i for i in ids.values() if i is not None])
@@ -942,47 +1000,47 @@ _LISTAS = {'codigos_barras': _codigos_barras, 'localizacao': _localizacao, 'simi
 
 
 def depois_das_listas(ent, ctx, sessao) -> list[str]:
-    """Ao fim de `codigos_barras`, no banco inteiro (como o EXECUTE BLOCK de `atualizacao_2026-12-03.sql`): o código
-    de barras igual ao PRD_CODIGO de outro produto vai para a referência do produto (com `separador_referencia`,
-    sem repetir) e é excluído, mesmo que tenha sido incluído à mão; a busca do UpSystem acharia este produto no
-    lugar do outro. Se não couber na referência, o código fica e vai para o aviso."""
+    """Ao fim de `codigos_barras`, em todos os códigos de barras dos produtos da empresa (como o EXECUTE BLOCK de
+    `atualizacao_2026-12-03.sql`): o código de barras que é o código interno de outro produto (`internos_por_codigo`)
+    vai para a referência do produto (com `separador_referencia`, sem repetir) e é excluído, mesmo que tenha sido
+    incluído à mão; a busca do UpSystem acharia este produto no lugar do outro. A referência dos produtos o mantém
+    (`_referencia_mantendo_movidos`). Se não couber na referência, o código fica e vai para o aviso."""
     if ent.nome != 'codigos_barras':
         return []
     par = ctx.parametros
-    sep = par['separador_referencia']
-    produtos = sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_CODIGO', 'PRD_REFERENCIA'])
-    donos_codigo: dict[str, set] = {}
-    por_id: dict = {}
-    for (emp, pid), l in produtos.items():
-        por_id[canonico(pid)] = (emp, pid, l)
-        if not vazio(l['PRD_CODIGO']):
-            donos_codigo.setdefault(chave_codigo(l['PRD_CODIGO'], par), set()).add(canonico(pid))
+    sep, empresa = par['separador_referencia'], par['empresa']
+    internos = _internos_listas(ctx)
+    # produtos da empresa por (empresa, PRD_ID) -> referência atual
+    produtos = {(empresa, pid): ref for pid, (_, ref) in _produtos_destino(ctx).items()}
+    proprios = {tuple(canonico(x) for x in item): item for item in ctx.proprios(ent.nome)}
     barras = sessao.ler('TB_PROD_CODIGO_BARRAS', ['PRDC_PRODUTO', 'PRDC_COD_BARRAS'], [])
-    referencias: dict = {}  # PRD_ID canônico -> referência nova
+    referencias: dict = {}  # (empresa, PRD_ID) -> referência nova
     movidos, sem_espaco = 0, []
     for (pid, v) in barras:
-        if vazio(v) or not (donos_codigo.get(chave_codigo(v, par), set()) - {canonico(pid)}):
+        chave = (empresa, canonico(pid))
+        if vazio(v) or chave not in produtos:  # outra empresa
             continue
-        p = por_id.get(canonico(pid))
-        if p is None:
+        outro = internos.get(chave_codigo(v, par))
+        if outro is None or outro == canonico(pid):
             continue
         valor = str(v).strip()
-        ref = referencias.get(canonico(pid), (p[2]['PRD_REFERENCIA'] or '').rstrip())
-        partes = [x.strip() for x in ref.split(sep)] if ref.strip() else []
-        if valor not in partes:
+        ref = referencias.get(chave, (produtos[chave] or '').rstrip())
+        if valor not in _partes(ref, sep):
             nova = valor if not ref.strip() else ref + sep + valor
             if len(nova) > _TAMANHO_REFERENCIA:
                 sem_espaco.append(f'{valor} (produto {pid})')
                 continue
-            referencias[canonico(pid)] = nova
+            referencias[chave] = nova
         sessao.excluir('TB_PROD_CODIGO_BARRAS', {'PRDC_PRODUTO': pid, 'PRDC_COD_BARRAS': v})
         ctx.historico('TB_PROD_CODIGO_BARRAS', (pid, valor), '<item>', valor, None)
+        item = proprios.get((canonico(pid), canonico(v)))
+        if item is not None:
+            ctx.remover_proprio(ent.nome, item)
         ctx.excluidos += 1
         movidos += 1
-    for pid_c, nova in referencias.items():
-        emp, pid, l = por_id[pid_c]
+    for (emp, pid), nova in referencias.items():
         sessao.atualizar('TB_PRODUTO', {'PRD_EMPRESA': emp, 'PRD_ID': pid}, {'PRD_REFERENCIA': nova})
-        ctx.historico('TB_PRODUTO', (pid,), 'PRD_REFERENCIA', l['PRD_REFERENCIA'], nova)
+        ctx.historico('TB_PRODUTO', (pid,), 'PRD_REFERENCIA', produtos[(emp, pid)], nova)
         ctx.atualizados += 1
         ctx.campos += 1
     avisos = []

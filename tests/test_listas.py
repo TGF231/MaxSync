@@ -1,12 +1,11 @@
 import json
 import os
 import sqlite3
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-
-from dataclasses import replace
 
 from sincronizador.motor import contexto
 from sincronizador.motor.ciclo import sincronizar_entidade

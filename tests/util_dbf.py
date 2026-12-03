@@ -45,3 +45,28 @@ def gravar_dbf(caminho: Path, campos: list[tuple], registros: list[dict], exclui
         bruto = bruto[:-cortar_bytes]
     caminho.write_bytes(bruto)
     return caminho
+
+
+_NUMEROS_ESTOQUE = {
+    'CODIGO': (6, 0), 'COD_MARCA': (5, 0), 'PCO_CUSTO': (14, 4), 'PCO_VENDA': (14, 3), 'PCO_COMPRA': (14, 4),
+    'REAL_CUSTO': (14, 4), 'LUCRO': (5, 2), 'MARGEM_MIN': (5, 2), 'COMISSAO': (5, 2), 'MINIMO': (11, 3),
+    'COD_NCM': (8, 0), 'PESO': (12, 3), 'TIPOITEM': (2, 0), 'ORIGEM': (1, 0), 'CST': (3, 0), 'ICMS': (5, 2),
+    'ICMSPERCBC': (16, 2), 'FCP_ALIQ': (8, 4), 'IPI': (12, 4), 'CST_IPI': (2, 0), 'CSTIPIENT': (2, 0),
+    'CST_PIS': (2, 0), 'ALIQPIS': (8, 4), 'CSTCOFINS': (2, 0), 'ALIQCOFINS': (8, 4), 'CSTPISENT': (2, 0),
+    'ALIQPISENT': (8, 4), 'CSTCOFINSE': (2, 0), 'ALICOFINSE': (8, 4), 'CEST': (7, 0), 'ULT_FCOMP': (5, 0),
+    'ESTOQUE': (11, 3), 'PCO_M_CUS': (14, 4)}
+
+
+def campos_estoque(nomes: list[str]) -> list[tuple]:
+    """Campos de um ESTOQUE.DBF de teste com os nomes dados, nos tipos e tamanhos do Autosys."""
+    saida = []
+    for n in nomes:
+        if n in _NUMEROS_ESTOQUE:
+            saida.append((n, 'N', *_NUMEROS_ESTOQUE[n]))
+        elif n == 'INATIVO':
+            saida.append((n, 'L', 1))
+        elif n == 'ULT_MOVIM':
+            saida.append((n, 'D', 8))
+        else:
+            saida.append((n, 'C', 60))
+    return saida

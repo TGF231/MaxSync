@@ -64,6 +64,14 @@ class Contexto:
         """Registra no histórico do ciclo uma gravação feita pelas regras (vale só se o ciclo for aplicado)."""
         self._lote.alteracao(tabela, chave, campo, antes, depois)
 
+    def proprios(self, lista: str) -> set[tuple]:
+        """Itens da lista incluídos (ou assumidos) pelo motor, como estavam antes deste ciclo."""
+        return self._estado.proprios(lista)
+
+    def remover_proprio(self, lista: str, item: tuple) -> None:
+        """O item deixa de ser próprio (ex.: excluído pelas regras); vale só se o ciclo for aplicado."""
+        self._lote.remover_proprio(lista, item)
+
     def _do_estado(self, tipo: str) -> dict[tuple, int]:
         if tipo not in self._ids_estado:
             self._ids_estado[tipo] = self._estado.ids(tipo)
