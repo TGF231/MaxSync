@@ -623,3 +623,86 @@ def test_leitura_em_bloco_da_o_mesmo_resultado(tmp_path, monkeypatch):
         assert not any('C_P' in f for _, f in leituras)
         assert sum(t == 'TB_P' and f == {} for t, f in leituras) == 1
 
+
+
+def _espiar_leituras(sessao) -> list:
+    leituras: list = []
+    ler = sessao.ler
+
+    def espiar(tabela, chave, colunas=None, filtro=None):
+        leituras.append((tabela, dict(filtro or {})))
+        return ler(tabela, chave, colunas, filtro)
+    sessao.ler = espiar
+    return leituras
+
+
+def test_leitura_em_bloco_cadastro_com_id_sugerido(tmp_path, monkeypatch):
+    """Uma tabela, ID sugerido = código: os IDs ocupados são lidos de uma vez (`ids_em_ordem`) e o sugerido
+    ocupado cai em maior+1 do mesmo jeito; gravações e IDs iguais aos da leitura por identidade."""
+    import sincronizador.motor.contexto as contexto
+    saidas = {}
+    for nome, limite in (('por_identidade', 10_000), ('em_bloco', 5)):
+        monkeypatch.setattr(contexto, 'LIMITE_EM_BLOCO', limite)
+        pasta = tmp_path / nome
+        pasta.mkdir()
+        estado = Estado(pasta / 'estado.db')
+        # IDs 3 e 7 ocupados por marcas do usuário: os códigos 3 e 7 vão para maior+1
+        sessao = SessaoMemoria(tabelas={TABELA: [{'ID_MARCA': 3, 'PMAR_DESCRICAO': 'U3'},
+                                                 {'ID_MARCA': 7, 'PMAR_DESCRICAO': 'U7'}]},
+                               chaves={TABELA: ['ID_MARCA']})
+        leituras = _espiar_leituras(sessao)
+        preset = carregar_preset(PRESETS / 'teste')
+        origem = OrigemDbf(pasta)
+        try:
+            regs = [_reg(c, f'M{c}', '20261201100000') for c in range(1, 21)]
+            gravar_dbf(pasta / 'MARCAS.DBF', CAMPOS, regs)
+            r1 = sincronizar_entidade(preset, 'marcas', origem, sessao, estado)
+            regs[4] = _reg(5, 'M5 NOVA', '20261203100000')
+            caminho = gravar_dbf(pasta / 'MARCAS.DBF', CAMPOS, regs)
+            os.utime(caminho, (1_800_000_000, 1_800_000_000))
+            r2 = sincronizar_entidade(preset, 'marcas', origem, sessao, estado, completa=True)
+            saidas[nome] = ([(r.erro, r.inseridos, r.atualizados, r.campos, r.avisos) for r in (r1, r2)],
+                            sorted(sessao.tabelas[TABELA], key=lambda l: l['ID_MARCA']), estado.ids('marcas'),
+                            leituras)
+        finally:
+            estado.close()
+    resumo, tabela, ids, _ = saidas['por_identidade']
+    assert saidas['em_bloco'][:3] == (resumo, tabela, ids)
+    assert resumo == [(None, 20, 0, 40, []), (None, 0, 1, 1, [])]
+    assert ids[(3,)] == 21 and ids[(7,)] == 22 and ids[(5,)] == 5
+    em_bloco = saidas['em_bloco'][3]
+    # cada ciclo: uma leitura dos IDs ocupados e uma da tabela, nenhuma por identidade
+    assert em_bloco.count((TABELA, {})) == 4 and len(em_bloco) == 4
+    assert len(saidas['por_identidade'][3]) > 40
+
+
+def test_leitura_em_bloco_chave_natural(tmp_path, monkeypatch):
+    """Chave natural (`id_gerado=False`) em bloco: o mesmo resultado da leitura por identidade."""
+    import sincronizador.motor.contexto as contexto
+    tabela = 'TB_UNIDADE_MEDIDA'
+    campos = [('SIMBOLO', 'C', 6), ('DESCRICAO', 'C', 30), ('DT_UPGRADE', 'C', 14)]
+    saidas = {}
+    for nome, limite in (('por_identidade', 10_000), ('em_bloco', 3)):
+        monkeypatch.setattr(contexto, 'LIMITE_EM_BLOCO', limite)
+        raiz = tmp_path / nome
+        raiz.mkdir()
+        preset = _preset_chave_natural(raiz / 'preset')
+        pasta = raiz / 'dbf'
+        pasta.mkdir()
+        gravar_dbf(pasta / 'UNIDADES.DBF', campos, [
+            {'SIMBOLO': s, 'DESCRICAO': f'D {s}', 'DT_UPGRADE': '20261201100000'}
+            for s in ('UN', 'KG', 'CX', 'PC', 'JG', 'LT')])
+        sessao = SessaoMemoria(tabelas={tabela: [{'UN_SIGLA': 'UN', 'UN_DESCRICAO': 'UNIDADE'}]},
+                               chaves={tabela: ['UN_SIGLA']})
+        leituras = _espiar_leituras(sessao)
+        estado = Estado(raiz / 'estado.db')
+        try:
+            r = sincronizar_entidade(preset, 'unidades', OrigemDbf(pasta), sessao, estado)
+            saidas[nome] = ((r.erro, r.inseridos, r.atualizados, r.avisos),
+                            sorted(sessao.tabelas[tabela], key=lambda l: l['UN_SIGLA']), leituras)
+        finally:
+            estado.close()
+    assert saidas['em_bloco'][:2] == saidas['por_identidade'][:2]
+    assert saidas['por_identidade'][0] == (None, 5, 0, [])
+    assert saidas['em_bloco'][2] == [(tabela, {})]
+    assert len(saidas['por_identidade'][2]) == 6

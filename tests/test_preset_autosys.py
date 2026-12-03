@@ -493,3 +493,86 @@ def test_preco_alterado_grava_so_o_preco(regra_preco, banco_proprio, tmp_path):
         assert preco_gravado == set()
         assert campos_15018 == set()
         assert venda_15018 == Decimal('35')
+
+
+def _acrescentar_produtos(origem: Path, destino: Path, codigos: list[int], dt_upgrade: str) -> None:
+    """Cópia do ESTOQUE.DBF com produtos novos no fim: réplicas binárias do primeiro registro com outro CODIGO,
+    DT_UPGRADE novo e sem códigos de barras, referência nem suplentes. A origem só é lida."""
+    dados = bytearray(origem.read_bytes())
+    leitor = OrigemDbf(origem.parent)
+    with open(origem, 'rb') as f:
+        cab = leitor._cabecalho(f)
+    campos = {c.nome: c for c in cab.campos}
+    modelo = bytes(dados[cab.tam_cabecalho:cab.tam_cabecalho + cab.tam_registro])
+    fim = cab.tam_cabecalho + cab.registros * cab.tam_registro
+    novos = bytearray()
+    for codigo in codigos:
+        reg = bytearray(modelo)
+        valores = {'CODIGO': str(codigo).rjust(campos['CODIGO'].tamanho), 'DT_UPGRADE': dt_upgrade,
+                   **{n: '' for n in ('CODBARRA', 'REFERENCIA', 'NUM_FABRIC', 'NORIGINAL', 'CONTROLE1', 'CONTROLE2',
+                                      'CONTROLE3', 'CONTROLE4', 'CONTROLE5')}}
+        for nome, texto in valores.items():
+            c = campos[nome]
+            reg[c.deslocamento:c.deslocamento + c.tamanho] = texto.encode('ascii').ljust(c.tamanho)
+        novos += reg
+    dados[4:8] = (cab.registros + len(codigos)).to_bytes(4, 'little')
+    destino.write_bytes(bytes(dados[:fim]) + bytes(novos) + b'\x1a')
+
+
+def test_codigo_de_suplente_tomado_por_produto_novo_do_autosys(banco_proprio, tmp_path):
+    """O Autosys cadastra os produtos 16471 a 16502 e o de número igual ao código de um suplente: o produto do
+    Autosys fica com PRD_CODIGO = CODIGO, e o suplente que usava esse código (o ID 16502 como código, ou o
+    próprio código numérico) é recodificado para 'S' + ID, com aviso. Nenhum PRD_CODIGO repetido."""
+    pasta = tmp_path / 'dbf'
+    shutil.copytree(PASTA_DBF, pasta)
+    preset = _preset(APOIO + ('fornecedores', 'produtos'))
+    estado = Estado(tmp_path / 'estado.sqlite')
+    upsystem = UpSystem(**banco_proprio)
+    origem = OrigemDbf(pasta)
+
+    def codigos():
+        sessao = upsystem.abrir()
+        try:
+            return {k[-1]: l['PRD_CODIGO'] for k, l in
+                    sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_CODIGO']).items()}
+        finally:
+            sessao.fechar()
+    try:
+        assert all(r.erro is None for r in executar_ciclo(preset, origem, upsystem.abrir, estado))
+        ids = estado.ids('produtos')
+        antes = codigos()
+        maior = max(k[0] for k in ids if k[0] != 'S')
+        assert maior == 16470
+        id_codigo = {k: i for k, i in ids.items() if k[0] == 'S' and antes[i] == str(i)}  # ID como código
+        assert ids[('S', next(k[1] for k, i in id_codigo.items() if i == 16502))] == 16502
+        numerico = min((k for k, i in ids.items() if k[0] == 'S' and antes[i] == k[1] and k[1].isdigit()
+                        and int(k[1]) > 16502), key=lambda k: int(k[1]))
+        novos = list(range(16471, 16503)) + [int(numerico[1])]
+        _acrescentar_produtos(PASTA_DBF / 'ESTOQUE.DBF', pasta / 'ESTOQUE.DBF', novos, '20261231000000')
+        segundo = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado)}
+        terceiro = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado, completa=True)}
+        ids = estado.ids('produtos')
+    finally:
+        estado.close()
+    assert {n: r.erro for n, r in segundo.items()} == dict.fromkeys(segundo)
+    depois = codigos()
+    assert [c for c, n in Counter(depois.values()).items() if n > 1] == []
+    assert all(depois[ids[(c,)]] == str(c) for c in novos)
+    avisos = segundo['produtos'].avisos
+    # suplentes que usavam o ID como código e cujo ID virou CODIGO de um produto novo
+    tomados = {k: i for k, i in id_codigo.items() if i in novos}
+    assert 16502 in tomados.values()
+    for (_, v), i in tomados.items():
+        assert depois[i] == f'S{i}'
+        assert (f'suplente {v} (produto {i}) recodificado para S{i}: o código {i} passou a ser do produto {i} '
+                'do Autosys') in avisos
+    i = ids[numerico]
+    assert depois[i] == f'S{i}'
+    assert (f'suplente {numerico[1]} (produto {i}) recodificado para S{i}: o código {numerico[1]} passou a ser do '
+            f'produto {numerico[1]} do Autosys') in avisos
+    assert sum('recodificado' in a for a in avisos) == len(tomados) + 1
+    # o resto não muda; o ciclo completo seguinte não grava nada
+    assert {i: c for i, c in depois.items() if i in antes and c != antes[i]} == \
+        {i: f'S{i}' for i in [*tomados.values(), ids[numerico]]}
+    assert {n: (r.erro, r.inseridos, r.atualizados) for n, r in terceiro.items()} == \
+        dict.fromkeys(terceiro, (None, 0, 0))

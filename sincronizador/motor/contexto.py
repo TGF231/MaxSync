@@ -62,6 +62,10 @@ class Contexto:
         existente = self._do_estado(tipo).get(chave)
         return existente if existente is not None else self._ligados.get((tipo, chave))
 
+    def ids_do_estado(self, tipo: str) -> dict[tuple, int]:
+        """Identidades do tipo já ligadas a um ID em ciclos anteriores (o estado não muda durante o ciclo)."""
+        return dict(self._do_estado(tipo))
+
     def ligar(self, tipo: str, chave: tuple, id: int) -> None:
         """Liga a identidade a um ID que já existe no destino (ex.: a pessoa do fornecedor para o cliente,
         ou uma pessoa cadastrada à mão). Vale para `id_conhecido` e `id` neste ciclo e vai para o lote."""
