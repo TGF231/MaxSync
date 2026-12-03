@@ -171,25 +171,53 @@ def _doc_valido(doc: str) -> bool:
     return bool(doc) and len(set(doc)) > 1  # 111.111.111-11 e afins não são documento
 
 
-def _pessoa_a_mao(ctx, doc: str, nome: str) -> int | None:
-    """Pessoa cadastrada à mão no UpSystem, sem identidade do Autosys, com o mesmo CPF/CNPJ (válido) ou,
-    senão, o mesmo nome (sem acento). Documentos válidos e diferentes nunca são a mesma pessoa."""
+def _indice_doc(ctx) -> dict[str, list[int]]:
+    """Pessoas do UpSystem por CPF/CNPJ só com dígitos (o cadastro à mão pode estar formatado)."""
     c = ctx.cache
-    if 'a_mao_doc' not in c:  # índices das pessoas do UpSystem, uma vez por ciclo
-        c['a_mao_doc'], c['a_mao_nome'] = {}, {}
+    if 'por_digitos' not in c:
+        c['por_digitos'] = {}
         for i, l in _apoio(ctx)['pessoas'].items():
-            c['a_mao_doc'].setdefault(digitos(l['PES_CNPJ_CPF'] or ''), []).append(i)
-            c['a_mao_nome'].setdefault(sem_acento(l['PES_RSOCIAL_NOME'] or ''), []).append(i)
-    candidatos = c['a_mao_doc'].get(doc, []) if _doc_valido(doc) else []
-    nome = sem_acento(nome or '')
-    if not candidatos and nome:
-        pessoas = _apoio(ctx)['pessoas']
-        candidatos = [i for i in c['a_mao_nome'].get(nome, [])
-                      if not (_doc_valido(doc) and _doc_valido(digitos(pessoas[i]['PES_CNPJ_CPF'] or '')))]
-    if not candidatos:
-        return None
+            c['por_digitos'].setdefault(digitos(l['PES_CNPJ_CPF'] or ''), []).append(i)
+    return c['por_digitos']
+
+
+def _pessoa_a_mao(ctx, doc: str, nome: str) -> tuple[int, str] | None:
+    """Pessoa cadastrada à mão no UpSystem, sem identidade do Autosys: a de mesmo CPF/CNPJ válido; senão,
+    a de mesmo nome (sem acento) que não tem documento válido e não é a pessoa 1 (consumidor final).
+    Devolve (PES_ID, 'por documento' | 'por nome')."""
     ligados = ctx.ids_ligados('fornecedores') | ctx.ids_ligados('clientes')
-    return next((i for i in candidatos if i not in ligados), None)
+    if _doc_valido(doc):
+        achado = next((i for i in _indice_doc(ctx).get(doc, []) if i not in ligados), None)
+        if achado is not None:
+            return achado, 'por documento'
+    nome = sem_acento(nome or '')
+    if not nome:
+        return None
+    c = ctx.cache
+    if 'por_nome' not in c:  # só pessoas sem documento válido, menos a 1
+        c['por_nome'] = {}
+        for i, l in _apoio(ctx)['pessoas'].items():
+            if i != 1 and not _doc_valido(digitos(l['PES_CNPJ_CPF'] or '')):
+                c['por_nome'].setdefault(sem_acento(l['PES_RSOCIAL_NOME'] or ''), []).append(i)
+    achado = next((i for i in c['por_nome'].get(nome, []) if i not in ligados), None)
+    return None if achado is None else (achado, 'por nome')
+
+
+def _ligar_a_mao(ctx, tipo: str, rotulo: str, chave: tuple, achado: tuple[int, str]) -> int:
+    pid, motivo = achado
+    ctx.ligar(tipo, chave, pid)
+    ctx.ligar(f'{tipo}_unidos', chave, pid)
+    ctx.aviso(f'{rotulo}: ligado à pessoa {pid} já cadastrada no UpSystem ({motivo})')
+    return pid
+
+
+def _pessoa_de_cliente(ctx, doc: str) -> int | None:
+    """Pessoa que o motor criou (ou ligou) para um cliente e que tem o CPF/CNPJ do fornecedor novo: o
+    fornecedor usa essa pessoa, como o cliente usa a do fornecedor."""
+    if not _doc_valido(doc):
+        return None
+    clientes, fornecedores = ctx.ids_ligados('clientes'), ctx.ids_ligados('fornecedores')
+    return next((i for i in _indice_doc(ctx).get(doc, []) if i in clientes and i not in fornecedores), None)
 
 
 def _hoje() -> date:
@@ -200,8 +228,8 @@ def _hoje() -> date:
 def _fornecedores(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     """`Carga.fornecedores`: uma pessoa e uma linha de TB_FORNECEDOR por fornecedor, em ordem de CODIGO.
 
-    Fornecedor novo com pessoa cadastrada à mão (mesmo CNPJ/CPF ou nome) é ligado a ela e só preenche o
-    vazio; a ligação fica também no tipo `fornecedores_unidos` do estado, para que os ciclos seguintes
+    Fornecedor novo com o CPF/CNPJ de uma pessoa criada para um cliente, ou com pessoa cadastrada à mão
+    (mesmo CPF/CNPJ, ou mesmo nome sem documento), é ligado a ela e só preenche o vazio; a ligação fica também no tipo `fornecedores_unidos` do estado, para que os ciclos seguintes
     continuem só preenchendo o vazio. Pessoa que também é cliente: o vazio do fornecedor não apaga o que
     o cliente preencheu."""
     regs = ctx.registros('fornecedores')
@@ -224,15 +252,19 @@ def _fornecedores(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
                       PES_CONTATO=contato or None, PES_DT_CADASTRO=hoje, PES_STATUS='A')
         pid = ctx.id_conhecido('fornecedores', chave)
         if pid is None:
-            pid = _pessoa_a_mao(ctx, doc, campos['PES_RSOCIAL_NOME'])
+            pid = _pessoa_de_cliente(ctx, doc)
             if pid is not None:
                 ctx.ligar('fornecedores', chave, pid)
                 ctx.ligar('fornecedores_unidos', chave, pid)
+            else:
+                achado = _pessoa_a_mao(ctx, doc, campos['PES_RSOCIAL_NOME'])
+                if achado is not None:
+                    pid = _ligar_a_mao(ctx, 'fornecedores', f"fornecedor {f['CODIGO']}", chave, achado)
         if ctx.id_conhecido('fornecedores_unidos', chave) is not None:
             pessoa = dict(_so_vazios(campos, pessoas.get(pid, {})), PES_FORNECEDOR='S')
         else:
             pessoa = nova_pessoa(ctx, dict(campos, PES_FORNECEDOR='S', PES_CODIGO_INTERNO=str(f['CODIGO'])))
-            if pid is not None and pessoas.get(pid, {}).get('PES_CLIENTE') == 'S':
+            if pid is not None and pid in ctx.ids_ligados('clientes'):
                 pessoa = {c: v for c, v in pessoa.items() if v not in (None, '')}
         saida[chave] = {'TB_PESSOA': pessoa,
                         'TB_FORNECEDOR': {'FOR_EMPRESA': empresa, 'FOR_DT_CADASTRO': hoje,
@@ -248,7 +280,7 @@ def _pessoa_do_fornecedor(ctx, k: dict, doc: str, ja_clientes: set[int]) -> int 
     if not pid and doc:
         if 'por_doc' not in ctx.cache:
             pessoas = _apoio(ctx)['pessoas']
-            ctx.cache['por_doc'] = {pessoas[i]['PES_CNPJ_CPF']: i
+            ctx.cache['por_doc'] = {digitos(pessoas[i]['PES_CNPJ_CPF']): i
                                     for i in sorted(ctx.ids_ligados('fornecedores'))
                                     if i in pessoas and pessoas[i]['PES_CNPJ_CPF']}
         pid = ctx.cache['por_doc'].get(doc)
@@ -293,10 +325,12 @@ def _clientes(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
         pid = ctx.id_conhecido('clientes', chave)
         if pid is None:
             pid = _pessoa_do_fornecedor(ctx, k, doc, ctx.ids_ligados('clientes'))
-            pid = pid or _pessoa_a_mao(ctx, doc, k['NOME'])
             if pid:
                 ctx.ligar('clientes', chave, pid)
                 ctx.ligar('clientes_unidos', chave, pid)
+            else:
+                achado = _pessoa_a_mao(ctx, doc, k['NOME'])
+                pid = _ligar_a_mao(ctx, 'clientes', rot, chave, achado) if achado is not None else None
         if ctx.id_conhecido('clientes_unidos', chave) is not None:
             atual = pessoas.get(pid, {})
             difere = [f'{c[4:]}: {v}' for c, v in campos.items() if v not in (None, '') and atual.get(c) not in (None, '')
@@ -307,6 +341,9 @@ def _clientes(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
             pessoa = dict(_so_vazios(campos, atual), PES_CLIENTE='S')
         else:
             pessoa = nova_pessoa(ctx, dict(campos, PES_CLIENTE='S', PES_CODIGO_INTERNO=str(k['CODIGO'])))
+            if pid is not None and pid in ctx.ids_ligados('fornecedores'):
+                # pessoa do cliente que um fornecedor passou a usar: o vazio do cliente não apaga o dele
+                pessoa = {c: v for c, v in pessoa.items() if v not in (None, '')}
         saida[chave] = {'TB_PESSOA': pessoa,
                         'TB_CLIENTE': {'CLI_EMPRESA': empresa, 'CLI_DT_CADASTRO': k['CADASTRO'] or hoje,
                                        'CLI_STATUS': 'I' if k['INATIVO'] else 'A',

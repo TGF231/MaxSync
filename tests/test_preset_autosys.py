@@ -296,12 +296,17 @@ def test_cliente_cadastrado_a_mao_nao_duplica(banco_proprio, tmp_path):
 
     estado = Estado(tmp_path / 'estado.sqlite')
     try:
-        res = {r.entidade: r for r in executar_ciclo(_preset(('fornecedores', 'clientes')), origem, upsystem.abrir,
-                                                     estado)}
+        preset = _preset(('fornecedores', 'clientes'))
+        res = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado)}
+        # ciclo completo: relê tudo e compara com o banco; o que o usuário digitou continua lá
+        completo = {r.entidade: r for r in executar_ciclo(preset, origem, upsystem.abrir, estado, completa=True)}
         ids = {t: estado.ids(t) for t in ('fornecedores', 'clientes')}
     finally:
         estado.close()
     assert {n: r.erro for n, r in res.items()} == {'fornecedores': None, 'clientes': None}
+    assert f'cliente {cod_cli}: ligado à pessoa {base + 1} já cadastrada no UpSystem (por documento)' in         res['clientes'].avisos
+    assert f'fornecedor {cod_forn}: ligado à pessoa {base + 2} já cadastrada no UpSystem (por documento)' in         res['fornecedores'].avisos
+    assert {n: (r.erro, r.inseridos, r.atualizados) for n, r in completo.items()} ==         {'fornecedores': (None, 0, 0), 'clientes': (None, 0, 0)}
     assert ids['clientes'][(cod_cli,)] == base + 1 and ids['fornecedores'][(cod_forn,)] == base + 2
 
     sessao = upsystem.abrir()
