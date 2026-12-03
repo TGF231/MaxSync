@@ -32,9 +32,8 @@ def _gbak(env, *args):
         raise RuntimeError(f'gbak falhou ({r.returncode}): {(r.stdout + r.stderr)[-800:]}')
 
 
-@pytest.fixture(scope='session')
-def banco_teste():
-    """Cópia gbak de DADOS_LIMPO.FDB, apagada no fim. Devolve dict de conexão."""
+def _copia_banco():
+    """Cópia gbak de DADOS_LIMPO.FDB, apagada no fim. Gera o dict de conexão."""
     usuario, senha = _credencial()
     if not (usuario and senha):
         pytest.skip('SINC_FB_USUARIO/SINC_FB_SENHA ausentes')
@@ -55,3 +54,15 @@ def banco_teste():
                 caminho.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+@pytest.fixture(scope='session')
+def banco_teste():
+    """Cópia gbak de DADOS_LIMPO.FDB compartilhada pela sessão de testes."""
+    yield from _copia_banco()
+
+
+@pytest.fixture(scope='module')
+def banco_limpo():
+    """Cópia gbak de DADOS_LIMPO.FDB só deste módulo: nenhum outro teste grava nela antes."""
+    yield from _copia_banco()

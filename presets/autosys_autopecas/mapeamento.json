@@ -1,0 +1,49 @@
+{
+  "unidades": {
+    "tabela_origem": "UNIDADES",
+    "chave_origem": ["SIMBOLO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_UNIDADE_MEDIDA",
+    "chave_destino": ["UN_SIGLA"],
+    "id_gerado": false,
+    "campos": [
+      {"destino": "UN_SIGLA", "origem": "SIMBOLO", "regra": "origem_prevalece"},
+      {"destino": "UN_DESCRICAO", "origem": "DESCRICAO", "regra": "so_inclusao"}
+    ]
+  },
+  "marcas": {
+    "tabela_origem": "MARCAS",
+    "chave_origem": ["ID_MARCA"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PROD_MARCA",
+    "chave_destino": ["PMAR_EMPRESA", "PMAR_ID"],
+    "campos": [
+      {"destino": "PMAR_EMPRESA", "origem": null, "regra": "so_inclusao"},
+      {"destino": "PMAR_DESCRICAO", "origem": "DESCRICAO", "regra": "origem_prevalece"}
+    ]
+  },
+  "grupos": {
+    "tabela_origem": "GRUPOS",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PROD_GRUPO",
+    "chave_destino": ["PGRU_EMPRESA", "PGRU_ID"],
+    "campos": [
+      {"destino": "PGRU_EMPRESA", "origem": null, "regra": "so_inclusao"},
+      {"destino": "PGRU_DESCRICAO", "origem": null, "regra": "origem_prevalece"}
+    ]
+  },
+  "enderecos": {
+    "tabela_origem": "ESTOQUE",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_ENDERECO_ESTOQUE",
+    "chave_destino": ["END_ID"],
+    "campos": [
+      {"destino": "END_LOCAL", "origem": null, "regra": "so_inclusao"},
+      {"destino": "END_DESCRICAO", "origem": null, "regra": "origem_prevalece"},
+      {"destino": "END_MONTAR_DESCRICAO", "origem": null, "regra": "so_inclusao"},
+      {"destino": "END_STATUS", "origem": null, "regra": "so_inclusao"}
+    ]
+  }
+}

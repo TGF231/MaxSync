@@ -1,9 +1,13 @@
 """Destino UpSystem (Firebird 5) via firebird.driver."""
 import re
+import threading
 
-from firebird.driver import TPB, Isolation, TraAccessMode, connect, driver_config
+from firebird.driver import TPB, Isolation, TraAccessMode, connect, driver_config, fbapi
 
 FBCLIENT = r'C:/Program Files/Firebird/Firebird_5_0/fbclient.dll'
+# O firebird-driver publica a API antes de terminar de montá-la (`api.util` só vem no gancho LOADED):
+# threads que conectam juntas no primeiro uso veem `util` None. A carga é feita uma vez, sob trava.
+_CARGA_CLIENTE = threading.Lock()
 _IDENTIFICADOR = re.compile(r'^[A-Z0-9_$]+$')
 
 _TIPOS = {7: 'SMALLINT', 8: 'INTEGER', 10: 'FLOAT', 12: 'DATE', 13: 'TIME',
@@ -139,6 +143,8 @@ class UpSystem:
         driver_config.fb_client_library.value = FBCLIENT
 
     def _conectar(self):
+        with _CARGA_CLIENTE:
+            fbapi.get_api()
         return connect(f'{self.servidor}/{self.porta}:{self.banco}',
                        user=self._usuario, password=self._senha, charset='WIN1252')
 

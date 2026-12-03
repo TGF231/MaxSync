@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -282,3 +283,51 @@ def test_desejados_que_chama_ctx_id_ainda_insere(amb, monkeypatch):
     assert r.erro is None and r.inseridos == 2 and r.avisos == []
     assert [(l['ID_MARCA'], l['PMAR_DESCRICAO']) for l in amb.linhas()] == [(1, 'ACME #1'), (2, 'BETA #2')]
     assert amb.estado.ids('marcas') == {(1,): 1, (2,): 2}
+
+
+def _preset_chave_natural(pasta: Path):
+    """Preset com uma entidade de chave natural (a sigla vem da origem, sem ID gerado)."""
+    pasta.mkdir()
+    (pasta / 'preset.json').write_text('{"nome": "chave natural"}', encoding='utf-8')
+    (pasta / 'regras.py').write_text('', encoding='utf-8')
+    (pasta / 'mapeamento.json').write_text(json.dumps({'unidades': {
+        'tabela_origem': 'UNIDADES', 'chave_origem': ['SIMBOLO'], 'campo_alteracao': 'DT_UPGRADE',
+        'tabela_destino': 'TB_UNIDADE_MEDIDA', 'chave_destino': ['UN_SIGLA'], 'id_gerado': False,
+        'campos': [
+            {'destino': 'UN_SIGLA', 'origem': 'SIMBOLO', 'regra': 'origem_prevalece'},
+            {'destino': 'UN_DESCRICAO', 'origem': 'DESCRICAO', 'regra': 'so_inclusao'}]}}),
+        encoding='utf-8')
+    return carregar_preset(pasta)
+
+
+def test_chave_natural_sem_id_gerado(tmp_path):
+    preset = _preset_chave_natural(tmp_path / 'preset')
+    assert preset.entidades['unidades'].id_gerado is False
+    assert carregar_preset(PRESETS / 'teste').entidades['marcas'].id_gerado is True  # padrão
+    pasta = tmp_path / 'dbf'
+    pasta.mkdir()
+    campos = [('SIMBOLO', 'C', 6), ('DESCRICAO', 'C', 30), ('DT_UPGRADE', 'C', 14)]
+    gravar_dbf(pasta / 'UNIDADES.DBF', campos, [
+        {'SIMBOLO': 'UN', 'DESCRICAO': 'UNIDADE AUTOSYS', 'DT_UPGRADE': '20261201100000'},
+        {'SIMBOLO': 'KU', 'DESCRICAO': 'KIT USO', 'DT_UPGRADE': '20261201100000'}])
+    tabela = 'TB_UNIDADE_MEDIDA'
+    sessao = SessaoMemoria(tabelas={tabela: [{'UN_SIGLA': 'UN', 'UN_DESCRICAO': 'UNIDADE'}]},
+                           chaves={tabela: ['UN_SIGLA']})
+    estado = Estado(tmp_path / 'estado.db')
+    try:
+        r = sincronizar_entidade(preset, 'unidades', OrigemDbf(pasta), sessao, estado)
+        assert r.erro is None and (r.inseridos, r.atualizados) == (1, 0)
+        # a existente mantém a descrição (só na inclusão); a nova entra com a sigla da origem
+        assert sorted(sessao.tabelas[tabela], key=lambda l: l['UN_SIGLA']) == [
+            {'UN_SIGLA': 'KU', 'UN_DESCRICAO': 'KIT USO'}, {'UN_SIGLA': 'UN', 'UN_DESCRICAO': 'UNIDADE'}]
+        assert estado.ids('unidades') == {}  # chave natural: nenhum ID ligado
+
+        # apagada no UpSystem: com chave natural não há "apagado"; volta a ser incluída
+        sessao.tabelas[tabela] = [l for l in sessao.tabelas[tabela] if l['UN_SIGLA'] != 'KU']
+        sessao.commit()
+        r = sincronizar_entidade(preset, 'unidades', OrigemDbf(pasta), sessao, estado, completa=True)
+        assert r.erro is None and r.avisos == [] and (r.inseridos, r.atualizados) == (1, 0)
+        assert {'UN_SIGLA': 'KU', 'UN_DESCRICAO': 'KIT USO'} in sessao.tabelas[tabela]
+    finally:
+        estado.close()
+

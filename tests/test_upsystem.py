@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import pytest
 
 from sincronizador.motor.destino.memoria import ChaveDuplicadaError, SessaoMemoria
@@ -137,3 +141,34 @@ def test_memoria_falhar_em():
     s = SessaoMemoria({'T': []}, falhar_em=lambda op, t, d: op == 'inserir')
     with pytest.raises(RuntimeError):
         s.inserir('T', {'ID': 1})
+
+
+# Processo novo: a biblioteca cliente ainda não foi carregada e as threads conectam ao mesmo tempo.
+_CONEXOES_SIMULTANEAS = """
+import os, sys, threading
+from sincronizador.motor.destino.upsystem import UpSystem
+up = UpSystem('localhost', 3050, sys.argv[1], os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA'])
+largada, erros = threading.Barrier(8), []
+def abrir():
+    largada.wait()
+    try:
+        up.abrir().fechar()
+    except Exception as exc:
+        erros.append(repr(exc))
+threads = [threading.Thread(target=abrir) for _ in range(8)]
+for t in threads: t.start()
+for t in threads: t.join()
+print(len(erros), erros[:1])
+"""
+
+
+@pytest.mark.integracao
+def test_conexoes_simultaneas_no_primeiro_uso(banco_teste):
+    """O firebird-driver publica a API antes de terminar de montá-la (`api.util` ainda None):
+    threads que conectam juntas no primeiro uso não podem ver a API pela metade."""
+    for _ in range(15):  # a corrida aparece em ~1 de 6 processos sem a trava
+        r = subprocess.run([sys.executable, '-c', _CONEXOES_SIMULTANEAS, banco_teste['banco']],
+                           capture_output=True, text=True, env=dict(os.environ), timeout=120,
+                           cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        assert r.returncode == 0, r.stderr[-800:]
+        assert r.stdout.split(' ', 1)[0] == '0', r.stdout

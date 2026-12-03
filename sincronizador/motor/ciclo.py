@@ -140,15 +140,20 @@ def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, c
 
 def _gravar_cadastro(ent: Entidade, ctx: Contexto, desejados: dict[tuple, dict], sessao: Sessao,
                      lote: Lote, res: Resultado) -> None:
-    """Para cada linha desejada, lê a atual pelo ID e grava só o que `decidir()` mandar."""
+    """Para cada linha desejada, lê a atual pela chave do destino e grava só o que `decidir()` mandar.
+
+    Com ID gerado, o ID vem do estado ou de `ctx.id`, na ordem do dict de `desejados`. Com chave
+    natural (`id_gerado=False`), a chave inteira vem da linha desejada: não há ID a ligar nem
+    registro "apagado no UpSystem"; o que falta no destino é incluído."""
     tabela = ent.tabela_destino
     col_id = ent.chave_destino[-1]
     colunas = [c.destino for c in ent.campos if c.ligado]
-    ids = _ids_do_ciclo(ctx, ent.nome, desejados, tabela, col_id)
+    ids = _ids_do_ciclo(ctx, ent.nome, desejados, tabela, col_id) if ent.id_gerado else {}
     for chave, desejado in desejados.items():
         linha = dict(desejado)
-        id_estado = ctx.id_conhecido(ent.nome, chave)
-        linha[col_id] = ids[chave]
+        id_estado = ctx.id_conhecido(ent.nome, chave) if ent.id_gerado else None
+        if ent.id_gerado:
+            linha[col_id] = ids[chave]
         faltam = [c for c in ent.chave_destino if c not in linha]
         if faltam:
             raise ValueError(f'Linha desejada de "{ent.nome}" {_texto_chave(chave)} sem a coluna da chave '

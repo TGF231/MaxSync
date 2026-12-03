@@ -35,6 +35,8 @@ class Entidade:
     depende_de: list[str]
     campos: list[Campo]
     tipo: str = 'cadastro'
+    # False: chave natural; todas as colunas de `chave_destino` vêm da linha desejada, sem ID gerado
+    id_gerado: bool = True
 
 
 @dataclass
@@ -64,7 +66,8 @@ def _entidade(nome: str, d: dict) -> Entidade:
         nome=nome, tabela_origem=d['tabela_origem'], chave_origem=list(d['chave_origem']),
         campo_alteracao=d.get('campo_alteracao'), tabela_destino=d['tabela_destino'],
         chave_destino=list(d['chave_destino']), depende_de=list(d.get('depende_de', [])),
-        campos=[_campo(c) for c in d['campos']], tipo=d.get('tipo', 'cadastro'))
+        campos=[_campo(c) for c in d['campos']], tipo=d.get('tipo', 'cadastro'),
+        id_gerado=bool(d.get('id_gerado', True)))
 
 
 def _ler_json(arquivo: Path) -> dict:

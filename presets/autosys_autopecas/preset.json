@@ -1,0 +1,15 @@
+{
+  "nome": "Autosys Autopeças",
+  "parametros": {
+    "empresa": 1,
+    "local": 1,
+    "usuario": 1,
+    "separador_referencia": " / ",
+    "marca_por_produto": {"4958": 779},
+    "codigos_nao_similar": ["SEM GTIN", "12345"],
+    "campos_codigo_barras": ["CODBARRA", "NUM_FABRIC", "NORIGINAL", "CONTROLE1", "CONTROLE2", "CONTROLE3",
+                             "CONTROLE4", "CONTROLE5"],
+    "barras_nao_igual_codigo_interno": true,
+    "barras_ignorar_zeros": false
+  }
+}
