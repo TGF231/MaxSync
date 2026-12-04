@@ -7,7 +7,7 @@ from dbfread import DBF
 
 from sincronizador.motor.origem.dbf import OrigemDbf
 from sincronizador.motor.valores import texto_dbf
-from tests.util_dbf import gravar_dbf
+from tests.util_dbf import alterar_registro, gravar_dbf
 
 CAMPOS = [('CODIGO', 'N', 6), ('NOME', 'C', 20), ('PRECO', 'N', 10, 2), ('NASC', 'D', 8),
           ('ATIVO', 'L', 1), ('DT_UPGRADE', 'C', 14)]
@@ -93,3 +93,18 @@ def test_igual_ao_dbfread_no_dbf_real():
     def norm(v):
         return Decimal(str(v)) if isinstance(v, float) else v
     assert [{k: norm(v) for k, v in r.items()} for r in lidos] == [{k: norm(v) for k, v in r.items()} for r in ref]
+
+
+def test_util_alterar_registro_no_lugar(tmp_path):
+    """Ajudante de teste: muda campos de um registro na largura fixa, sem mexer nos outros (excluído é pulado)."""
+    regs = [{'CODIGO': 7, 'NOME': 'X', 'PRECO': Decimal('1.00'), 'DT_UPGRADE': '20261201100000'},
+            {'CODIGO': 7, 'NOME': 'A', 'PRECO': Decimal('1.00'), 'DT_UPGRADE': '20261201100000'},
+            {'CODIGO': 8, 'NOME': 'B', 'PRECO': Decimal('2.50'), 'DT_UPGRADE': '20261201100000'}]
+    caminho = gravar_dbf(tmp_path / 'T.DBF', CAMPOS, regs, excluidos=(0,))
+    tamanho = caminho.stat().st_size
+    assert alterar_registro(caminho, 'CODIGO', 7, {'PRECO': Decimal('3.21'), 'DT_UPGRADE': '20261203120000'}) == 1
+    assert caminho.stat().st_size == tamanho
+    lidos = [(r['CODIGO'], r['NOME'], r['PRECO'], r['DT_UPGRADE']) for r in OrigemDbf(tmp_path).ler('T')]
+    assert lidos == [(7, 'A', Decimal('3.21'), '20261203120000'), (8, 'B', Decimal('2.50'), '20261201100000')]
+    with pytest.raises(KeyError):
+        alterar_registro(caminho, 'CODIGO', 9, {'PRECO': 1})

@@ -1195,3 +1195,13 @@ def identificar(sessao, origem, parametros: dict, avisos: list[str] | None = Non
             + _identificar_marcas(sessao, origem, estoque, parametros)
             + _identificar_grupos(sessao, origem, estoque, produtos, parametros, avisos)
             + _identificar_enderecos(sessao, parametros))
+
+
+def banco_em_uso(sessao, parametros: dict) -> bool:
+    """O banco já tem cadastro: produto da empresa, ou pessoa cliente ou fornecedor além da 1 (CONSUMIDOR FINAL).
+    As outras pessoas de um banco novo (3 FLAGSHIP, 4 VENDEDOR PADRAO no DADOS_LIMPO) não contam. Um primeiro
+    ciclo sem identidades num banco assim duplicaria tudo, então o motor exige adotar antes."""
+    if sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], [], {'PRD_EMPRESA': parametros['empresa']}):
+        return True
+    return any(set(sessao.ler('TB_PESSOA', ['PES_ID'], [], {papel: 'S'})) - {(1,)}
+               for papel in ('PES_CLIENTE', 'PES_FORNECEDOR'))

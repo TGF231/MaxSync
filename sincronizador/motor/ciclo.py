@@ -44,6 +44,7 @@ class Resultado:
     avisos: list[str] = field(default_factory=list)
     erro: str | None = None
     simulado: bool = False
+    segundos: float = field(default=0.0, compare=False)  # duração da entidade (o agendador mede)
 
 
 def campos_lidos_padrao(ent: Entidade) -> list[str]:

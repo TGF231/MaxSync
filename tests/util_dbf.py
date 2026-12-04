@@ -70,3 +70,32 @@ def campos_estoque(nomes: list[str]) -> list[tuple]:
         else:
             saida.append((n, 'C', 60))
     return saida
+
+
+def alterar_registro(caminho: Path, campo_chave: str, valor_chave, novos: dict) -> int:
+    """Grava, no lugar e na largura fixa de cada campo, os valores `novos` do registro (não excluído) cujo
+    `campo_chave` vale `valor_chave`. Só para cópias de teste. Devolve o índice do registro alterado."""
+    with open(caminho, 'r+b') as f:
+        cab = f.read(32)
+        n_reg, tam_cab, tam_reg = struct.unpack('<LHH', cab[4:12])
+        campos, pos = {}, 1
+        f.seek(32)
+        while True:
+            d = f.read(32)
+            if d[:1] == b'\r':
+                break
+            nome = d[:11].split(b'\0')[0].decode('ascii')
+            campos[nome] = (chr(d[11]), pos, d[16], d[17])
+            pos += d[16]
+        tipo, pc, tc, dc = campos[campo_chave]
+        alvo = _valor(tipo, tc, dc, valor_chave)
+        for i in range(n_reg):
+            f.seek(tam_cab + i * tam_reg)
+            reg = f.read(tam_reg)
+            if reg[:1] != b'*' and reg[pc:pc + tc] == alvo:
+                for nome, v in novos.items():
+                    t, p, tm, dec = campos[nome]
+                    f.seek(tam_cab + i * tam_reg + p)
+                    f.write(_valor(t, tm, dec, v))
+                return i
+    raise KeyError(f'{campo_chave}={valor_chave!r} não encontrado em {caminho}')

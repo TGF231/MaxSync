@@ -1,4 +1,4 @@
-"""Estado do perfil em SQLite: marcas, assinaturas, espelho da origem, ids e histórico.
+"""Estado do perfil em SQLite: marcas, assinaturas, espelho da origem, ids e histórico (com a entidade).
 
 Concorrência: uma conexão sqlite3 por thread (`threading.local`), com `timeout` e WAL.
 Cada thread do motor grava lotes de entidades diferentes; o WAL deixa as leituras
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS ident(tipo TEXT NOT NULL, chave TEXT NOT NULL, id INT
     PRIMARY KEY(tipo, chave));
 CREATE TABLE IF NOT EXISTS proprio(lista TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(lista, item));
 CREATE TABLE IF NOT EXISTS historico(seq INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL,
-    ciclo TEXT, tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT);
+    ciclo TEXT, tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT, ent TEXT);
 """
 
 
@@ -118,7 +118,10 @@ class Estado:
         self._local = threading.local()
         self._conexoes: list[sqlite3.Connection] = []
         self._trava = threading.Lock()
-        self._con().executescript(_ESQUEMA)
+        con = self._con()
+        con.executescript(_ESQUEMA)
+        if 'ent' not in {r[1] for r in con.execute('PRAGMA table_info(historico)')}:  # estado anterior à coluna
+            con.execute('ALTER TABLE historico ADD COLUMN ent TEXT')
 
     def _con(self) -> sqlite3.Connection:
         con = getattr(self._local, 'con', None)
@@ -166,7 +169,7 @@ class Estado:
         return {_tupla(i) for (i,) in rows}
 
     def historico(self, limite: int = 500, filtro: str | None = None) -> list[dict]:
-        sql = 'SELECT quando, ciclo, tabela, chave, campo, antes, depois FROM historico'
+        sql = 'SELECT quando, ciclo, ent, tabela, chave, campo, antes, depois FROM historico'
         args: list = []
         if filtro:
             sql += (" WHERE tabela LIKE ? ESCAPE '\\' OR chave LIKE ? ESCAPE '\\' OR campo LIKE ? ESCAPE '\\'")
@@ -174,10 +177,13 @@ class Estado:
             args += [padrao] * 3
         sql += ' ORDER BY seq DESC LIMIT ?'
         args.append(limite)
-        return [{'quando': q, 'ciclo': c, 'tabela': t, 'chave': _tupla(k), 'campo': f,
+        return [{'quando': q, 'ciclo': c, 'entidade': e, 'tabela': t, 'chave': _tupla(k), 'campo': f,
                  'antes': _load(a) if a is not None else None,
                  'depois': _load(d) if d is not None else None}
-                for q, c, t, k, f, a, d in self._con().execute(sql, args)]
+                for q, c, e, t, k, f, a, d in self._con().execute(sql, args)]
+
+    def tem_identidades(self) -> bool:
+        return self._con().execute('SELECT 1 FROM ident LIMIT 1').fetchone() is not None
 
     # escrita
     def novo_lote(self, ent: str) -> Lote:
@@ -201,9 +207,9 @@ class Estado:
                     con.execute('INSERT OR IGNORE INTO proprio VALUES(?,?)', (lista, item))
                 else:
                     con.execute('DELETE FROM proprio WHERE lista=? AND item=?', (lista, item))
-            con.executemany('INSERT INTO historico(quando, ciclo, tabela, chave, campo, antes, depois) '
-                            'VALUES(?,?,?,?,?,?,?)',
-                            [(quando, lote.ciclo, *a) for a in lote._alteracoes])
+            con.executemany('INSERT INTO historico(quando, ciclo, ent, tabela, chave, campo, antes, depois) '
+                            'VALUES(?,?,?,?,?,?,?,?)',
+                            [(quando, lote.ciclo, lote.ent, *a) for a in lote._alteracoes])
             con.execute('COMMIT')
         except BaseException:
             con.execute('ROLLBACK')

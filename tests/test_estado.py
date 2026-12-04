@@ -76,14 +76,41 @@ def test_historico_filtra(tmp_path):
     e.aplicar(l2)
     todos = e.historico()
     assert [h['tabela'] for h in todos] == ['CLIENTE', 'PRODUTO']
-    assert set(todos[0]) == {'quando', 'ciclo', 'tabela', 'chave', 'campo', 'antes', 'depois'}
-    assert todos[0]['ciclo'] == 'c2' and todos[0]['chave'] == ('ç9',)
+    assert set(todos[0]) == {'quando', 'ciclo', 'entidade', 'tabela', 'chave', 'campo', 'antes', 'depois'}
+    assert todos[0]['ciclo'] == 'c2' and todos[0]['chave'] == ('ç9',) and todos[0]['entidade'] == 'cliente'
     assert todos[1]['antes'] == Decimal('1') and todos[1]['depois'] == Decimal('2')
     assert [h['campo'] for h in e.historico(filtro='preco')] == ['preco']
     assert [h['tabela'] for h in e.historico(filtro='cliente')] == ['CLIENTE']
     assert [h['tabela'] for h in e.historico(filtro='ç9')] == ['CLIENTE']
     assert e.historico(filtro='nada') == []
     assert len(e.historico(limite=1)) == 1
+    e.close()
+
+
+def test_tem_identidades(tmp_path):
+    e = Estado(tmp_path / 'e.db')
+    assert not e.tem_identidades()
+    lote = e.novo_lote('produtos')
+    lote.ligar_id('produtos', (1,), 10)
+    e.aplicar(lote)
+    assert e.tem_identidades()
+    e.close()
+
+
+def test_estado_antigo_ganha_a_entidade_no_historico(tmp_path):
+    import sqlite3
+    con = sqlite3.connect(tmp_path / 'e.db')
+    con.execute('CREATE TABLE historico(seq INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL, ciclo TEXT, '
+                'tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT)')
+    con.execute("INSERT INTO historico(quando, ciclo, tabela, chave, campo, antes, depois) "
+                "VALUES('2026-12-01T10:00:00', 'c0', 'T', '[1]', 'X', '1', '2')")
+    con.commit()
+    con.close()
+    e = Estado(tmp_path / 'e.db')
+    lote = e.novo_lote('produtos')
+    lote.alteracao('T', (2,), 'X', 1, 3)
+    e.aplicar(lote)
+    assert [(h['entidade'], h['chave']) for h in e.historico()] == [('produtos', (2,)), (None, (1,))]
     e.close()
 
 

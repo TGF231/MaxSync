@@ -189,3 +189,9 @@ def test_fechar_espera_ciclo_em_andamento(tmp_path, falso):
     s.fechar()
     assert falso.fins == ['a', 'b']
     t.join()
+
+
+def test_duracao_de_cada_entidade(falso):
+    falso.dorme = 0.05
+    res = {r.entidade: r for r in executar_ciclo(preset_falso(a=[], b=['a']), None, falso.abrir, None)}
+    assert all(0.04 <= r.segundos < 5 for r in res.values())

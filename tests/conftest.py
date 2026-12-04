@@ -94,3 +94,16 @@ def banco_copia():
     if not Path(BANCO_MIGRADO).is_file():
         pytest.skip(f'banco migrado ausente: {BANCO_MIGRADO}')
     yield from _copia_banco(BANCO_MIGRADO)
+
+
+@pytest.fixture
+def bancos_copia_ab():
+    """Duas cópias gbak do banco já migrado (DADOS - Copia.FDB) só deste teste, apagadas no fim."""
+    if not Path(BANCO_MIGRADO).is_file():
+        pytest.skip(f'banco migrado ausente: {BANCO_MIGRADO}')
+    a, b = _copia_banco(BANCO_MIGRADO), _copia_banco(BANCO_MIGRADO)
+    try:
+        yield next(a), next(b)
+    finally:
+        a.close()
+        b.close()

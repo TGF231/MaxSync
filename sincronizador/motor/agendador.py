@@ -10,6 +10,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Executor, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
@@ -54,18 +55,22 @@ def _validar(preset: Preset) -> None:
 
 
 def _rodar_entidade(preset, nome, origem, abrir_sessao, estado, simular, completa, ciclo) -> Resultado:
+    inicio = time.perf_counter()
     try:
         sessao = abrir_sessao()
     except Exception as exc:
-        return Resultado(nome, erro=str(exc) or type(exc).__name__, simulado=simular)
-    try:
-        return sincronizar_entidade(preset, nome, origem, sessao, estado, simular=simular, completa=completa,
-                                    ciclo=ciclo)
-    finally:
+        res = Resultado(nome, erro=str(exc) or type(exc).__name__, simulado=simular)
+    else:
         try:
-            sessao.fechar()
-        except Exception:
-            pass
+            res = sincronizar_entidade(preset, nome, origem, sessao, estado, simular=simular, completa=completa,
+                                       ciclo=ciclo)
+        finally:
+            try:
+                sessao.fechar()
+            except Exception:
+                pass
+    res.segundos = time.perf_counter() - inicio
+    return res
 
 
 def executar_ciclo(preset: Preset, origem: OrigemDbf, abrir_sessao: Callable[[], Sessao], estado: Estado,
@@ -140,14 +145,14 @@ def _raiz_perfis(raiz: Path | None) -> Path:
     return Path(raiz) if raiz else Path(os.environ.get('SINC_PERFIS') or Path.cwd() / 'perfis')
 
 
-def _pasta_perfil(nome: str, raiz: Path | None) -> Path:
+def pasta_perfil(nome: str, raiz: Path | None = None) -> Path:
     if not _NOME_VALIDO.fullmatch(nome or ''):
         raise ValueError(f'Nome de perfil inválido: "{nome}". Use só letras, números, "_" e "-".')
     return _raiz_perfis(raiz) / nome
 
 
 def salvar_perfil(p: Perfil, raiz: Path | None = None) -> None:
-    pasta = _pasta_perfil(p.nome, raiz)
+    pasta = pasta_perfil(p.nome, raiz)
     pasta.mkdir(parents=True, exist_ok=True)
     dados = asdict(p)
     dados['pasta_origem'] = str(p.pasta_origem)
@@ -155,7 +160,7 @@ def salvar_perfil(p: Perfil, raiz: Path | None = None) -> None:
 
 
 def carregar_perfil(nome: str, raiz: Path | None = None) -> Perfil:
-    dados = json.loads((_pasta_perfil(nome, raiz) / 'perfil.json').read_text(encoding='utf-8'))
+    dados = json.loads((pasta_perfil(nome, raiz) / 'perfil.json').read_text(encoding='utf-8'))
     dados['pasta_origem'] = Path(dados['pasta_origem'])
     return Perfil(**dados)
 
@@ -167,12 +172,12 @@ class Sincronizador:
                  raiz: Path | None = None, preset: Preset | None = None, origem: OrigemDbf | None = None,
                  abrir_sessao: Callable[[], Sessao] | None = None):
         self.perfil = perfil
-        pasta = _pasta_perfil(perfil.nome, raiz)
+        pasta = pasta_perfil(perfil.nome, raiz)
         pasta.mkdir(parents=True, exist_ok=True)
         raiz_presets = raiz_presets or Path(__file__).resolve().parents[2] / 'presets'
         self.preset = preset or carregar_preset(raiz_presets / perfil.preset, perfil.ajustes)
         self.origem = origem or OrigemDbf(perfil.pasta_origem)
-        self._abrir_sessao = abrir_sessao or UpSystem(perfil.servidor, perfil.porta, perfil.banco, perfil.usuario,
+        self.abrir_sessao = abrir_sessao or UpSystem(perfil.servidor, perfil.porta, perfil.banco, perfil.usuario,
                                                       revelar(perfil.senha_protegida)).abrir
         self.estado = Estado(pasta / 'estado.sqlite')
         self._executor = ThreadPoolExecutor(max_workers=max_threads)
@@ -184,7 +189,7 @@ class Sincronizador:
         if not self._trava.acquire(blocking=False):
             raise CicloEmAndamento('Já existe um ciclo em andamento neste perfil.')
         try:
-            return executar_ciclo(self.preset, self.origem, self._abrir_sessao, self.estado, simular=simular,
+            return executar_ciclo(self.preset, self.origem, self.abrir_sessao, self.estado, simular=simular,
                                   completa=completa, max_threads=self._max_threads, ao_terminar=ao_terminar,
                                   executor=self._executor)
         finally:
