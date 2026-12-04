@@ -9,7 +9,9 @@ Códigos de saída: 0 ok · 1 alguma entidade com erro · 2 uso, perfil ou conex
 """
 import argparse
 import getpass
+import sqlite3
 import sys
+import tempfile
 import time
 from datetime import date, datetime
 from decimal import Decimal
@@ -143,12 +145,31 @@ def _adotar(sinc) -> int | None:
     return None
 
 
+def _copia_do_estado(estado: Estado, pasta: Path) -> Estado:
+    """Cópia do estado do perfil numa pasta temporária (API de backup do SQLite, coerente com o WAL)."""
+    destino = pasta / 'estado.sqlite'
+    origem = sqlite3.connect(estado.caminho)
+    try:
+        copia = sqlite3.connect(destino)
+        try:
+            origem.backup(copia)
+        finally:
+            copia.close()
+    finally:
+        origem.close()
+    return Estado(destino)
+
+
 def _ciclo(a) -> int:
     perfil = _carregar(a.nome)
     sinc = _criar_sincronizador(perfil)
+    estado_real, temporario = sinc.estado, None
     try:
         completa = a.completa
         if a.adotar:
+            if a.simular:  # a adoção vale só para a simulação: numa cópia do estado, descartada no fim
+                temporario = tempfile.TemporaryDirectory(prefix='sinc_simular_', ignore_cleanup_errors=True)
+                sinc.estado = _copia_do_estado(estado_real, Path(temporario.name))
             codigo = _adotar(sinc)
             if codigo is not None:
                 return codigo
@@ -171,7 +192,12 @@ def _ciclo(a) -> int:
         print(linha_total(resultados, time.perf_counter() - inicio, a.simular))
         return 1 if any(r.erro for r in resultados) else 0
     finally:
+        if temporario is not None:
+            sinc.estado.close()
+            sinc.estado = estado_real
         sinc.fechar()
+        if temporario is not None:
+            temporario.cleanup()
 
 
 # ---------------------------------------------------------------- histórico
@@ -179,7 +205,9 @@ def _valor(v) -> str:
     if v is None:
         return '(vazio)'
     if isinstance(v, Decimal):
-        return str(v).replace('.', ',')
+        return numero(v, max(0, -v.as_tuple().exponent)) if v.is_finite() else str(v)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return _valor(Decimal(str(v)))
     if isinstance(v, datetime):
         return v.strftime('%d/%m/%Y %H:%M:%S')
     if isinstance(v, date):
@@ -208,7 +236,7 @@ def _historico(a) -> int:
         saida = []
         for h in estado.historico(limite=10 ** 9 if filtro else a.limite):
             linha = ' · '.join([_quando(h['quando']), h['ciclo'] or '', h['entidade'] or '', h['tabela'],
-                                ' / '.join(_valor(v) for v in h['chave']),
+                                ' / '.join(str(v) if isinstance(v, int) else _valor(v) for v in h['chave']),
                                 f"{h['campo']}: {_valor(h['antes'])} → {_valor(h['depois'])}"])
             if filtro and filtro not in linha.casefold():
                 continue
@@ -240,7 +268,9 @@ def _parser() -> _Parser:
 
     ciclo = sub.add_parser('ciclo', help='roda um ciclo de sincronização')
     ciclo.add_argument('nome')
-    ciclo.add_argument('--simular', action='store_true', help='mostra o que mudaria, sem gravar')
+    ciclo.add_argument('--simular', action='store_true',
+                       help='mostra o que mudaria, sem gravar no banco nem no estado (com --adotar, a adoção vale '
+                            'só para esta simulação)')
     ciclo.add_argument('--completa', action='store_true', help='relê toda a origem')
     ciclo.add_argument('--adotar', action='store_true', help='liga os cadastros que o banco já tem antes do ciclo')
     ciclo.set_defaults(funcao=_ciclo)

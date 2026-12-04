@@ -283,10 +283,10 @@ def test_sobre_banco_em_uso_igual_ao_sql(ambiente, bancos_copia_ab):
 
 
 CLASSES = {
-    'a': 'preenche_vazio com valor em A',
-    'b': 'so_inclusao',
+    'a': 'preenche_vazio: A manteve o valor (não vazio) de antes',
+    'b': 'so_inclusao: A manteve o valor de antes (ou sequência de código de barras novo)',
     'c': 'origem_prevalece: A = desejado do Autosys, B diferente',
-    'd': 'item de lista em A e não em B, que o motor não incluiu',
+    'd': 'item de lista do usuário, que já estava antes, mantido em A e não em B',
     'e': 'apagado no UpSystem depois da migração, ainda no Autosys, recriado em A (produto, tributo, códigos de barras)',
     'f': 'pessoa reaproveitada em A, documento repetido em B',
     'g': 'código de barras igual só a um código interno do MIRANTE_ALVO, que este banco não tem',
@@ -321,14 +321,12 @@ def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codi
     for (pid,), _ in esperado['TB_PESSOA'].items():
         if isinstance(pid, tuple) and pid[1][0] == 'doc' and pid[1][1] in por_doc and (pid,) not in obtido['TB_PESSOA']:
             pessoas_f |= {pid, *por_doc[pid[1][1]]}
-    # (e): produto que A criou, com código do Autosys, que nem o banco de antes nem B têm, num trecho de códigos já
-    # migrado (o banco de antes tem códigos do Autosys maiores): foi apagado no UpSystem
-    maior_antes = max((int(l['PRD_CODIGO']) for l in antes['TB_PRODUTO'].values()
-                       if (l['PRD_CODIGO'] or '').strip().isdigit() and int(l['PRD_CODIGO']) in codigos_autosys),
-                      default=0)
-    produtos_e = {k[-1] for k in obtido['TB_PRODUTO'].keys() - esperado['TB_PRODUTO'].keys()
+    # (e): produto que A criou e que nem o banco de antes nem B têm, com código do Autosys que a migração criou (está
+    # no MIRANTE_ALVO): foi apagado no UpSystem depois da migração
+    so_em_a = obtido['TB_PRODUTO'].keys() - esperado['TB_PRODUTO'].keys() - antes['TB_PRODUTO'].keys()
+    produtos_e = {k[-1] for k in so_em_a
                   if isinstance(k[-1], tuple) and k[-1][1].isdigit() and int(k[-1][1]) in codigos_autosys
-                  and int(k[-1][1]) < maior_antes}
+                  and k[-1][1] in codigos_alvo}
     # (e) também: produto do Autosys que existia, cuja linha de tributo foi apagada no UpSystem depois da migração
     # (o banco de antes não a tem); A a recria, e com ela os códigos de barras do produto
     produto_autosys = {k[-1] for k in antes['TB_PRODUTO'] if isinstance(k[-1], int) and k[-1] in codigos_autosys}
@@ -370,9 +368,14 @@ def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codi
         if len(d) == 5:
             tabela, _, coluna, va, vb = d
             r = regras.get((tabela, coluna), set())
-            if r == {'preenche_vazio'} and not vazio(va):
+            linha_antes = antes.get(tabela, {}).get(d[1])
+            # (a) e (b): A tem de manter o valor de antes do ciclo (o motor não gravou o campo); linha nova em A só nos
+            # códigos de barras novos (a sequência é dada na inclusão)
+            manteve = linha_antes is not None and va == linha_antes.get(coluna)
+            if r == {'preenche_vazio'} and manteve and not vazio(linha_antes.get(coluna)):
                 classes['a'].append(d)
-            elif r == {'so_inclusao'}:
+            elif r == {'so_inclusao'} and (manteve or (linha_antes is None and tabela == comparacao.BARRAS
+                                                         and coluna == 'PRDC_SEQUENCIA')):
                 classes['b'].append(d)
             elif r == {'origem_prevalece'}:  # A = desejado (o ciclo completo seguinte não grava nada); B ≠ A
                 v = antes.get(tabela, {}).get(d[1], {}).get(coluna, '(sem linha antes)')
@@ -382,7 +385,9 @@ def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codi
         elif d[2] == 'sobra' and d[0] in listas:
             ent = listas[d[0]]
             item = tuple(linha.get(c) for c in ent.chave_destino)
-            (classes['fora'] if item in proprios[ent.nome] else classes['d']).append(d)
+            # (d): item do usuário que já estava no banco antes do ciclo e o motor manteve
+            usuario = item not in proprios[ent.nome] and d[1] in antes.get(d[0], {})
+            (classes['d'] if usuario else classes['fora']).append(d)
         else:
             classes['fora'].append(d)
     return classes

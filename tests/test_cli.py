@@ -249,3 +249,51 @@ def test_historico_mais_recente_primeiro_filtro_e_limite(perfis, capsys):
     assert len(capsys.readouterr().out.splitlines()) == 1
     assert cli.main(['historico', 'loja', '--filtro', 'nada disso']) == 0
     assert capsys.readouterr().out.strip() == 'Nenhuma alteração no histórico.'
+
+
+def test_historico_numeros_no_formato_brasileiro(perfis, capsys):
+    salvar_perfil(_perfil())
+    estado = Estado(perfis / 'loja' / 'estado.sqlite')
+    lote = estado.novo_lote('produtos')
+    lote.ciclo = 'c1'
+    lote.alteracao('TB_PRODUTO', (1, 15018), 'PRD_PRECO_VENDA', Decimal('1234.500'), Decimal('0E-8'))
+    lote.alteracao('TB_PRODUTO', (1, 15018), 'PRD_ESTOQUE_MINIMO', 2, 12345)
+    estado.aplicar(lote)
+    estado.close()
+    assert cli.main(['historico', 'loja']) == 0
+    linhas = capsys.readouterr().out.splitlines()
+    assert any(l.endswith('· 1 / 15018 · PRD_PRECO_VENDA: 1.234,500 → 0,00000000') for l in linhas), linhas
+    assert any(l.endswith('· 1 / 15018 · PRD_ESTOQUE_MINIMO: 2 → 12.345') for l in linhas), linhas
+    assert 'E-' not in '\n'.join(linhas)
+
+
+def test_simular_com_adotar_nao_guarda_a_adocao(perfis, monkeypatch, capsys):
+    """--simular --adotar: o ciclo simulado vê as identidades adotadas, mas o estado do perfil fica como estava."""
+    criados = _sinc_memoria({'TB_PRODUTO': [{'PRD_EMPRESA': 1, 'PRD_ID': 7}]}, monkeypatch, perfis)
+
+    def adotar_falso(preset, origem, sessao, estado, avisos=None):
+        lote = estado.novo_lote('adotar')
+        lote.ligar_id('produtos', (12,), 7)
+        estado.aplicar(lote)
+        return {'produtos': 1}
+
+    vistos = []
+    monkeypatch.setattr(cli, 'adotar', adotar_falso)
+    monkeypatch.setattr(Sincronizador, 'ciclo', lambda self, simular=False, completa=False, ao_terminar=None:
+                        vistos.append((simular, completa, self.estado.ids('produtos'))) or [])
+    assert cli.main(['ciclo', 'loja', '--adotar', '--simular']) == 0
+    assert vistos == [(True, True, {(12,): 7})]
+    estado = Estado(perfis / 'loja' / 'estado.sqlite')
+    try:
+        assert not estado.tem_identidades()
+    finally:
+        estado.close()
+    assert '(simulado)' in capsys.readouterr().out
+    # sem --simular, a adoção fica
+    assert cli.main(['ciclo', 'loja', '--adotar']) == 0
+    estado = Estado(perfis / 'loja' / 'estado.sqlite')
+    try:
+        assert estado.ids('produtos') == {(12,): 7}
+    finally:
+        estado.close()
+    assert len(criados) == 2
