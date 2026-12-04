@@ -274,7 +274,10 @@ def test_sobre_banco_em_uso_igual_ao_sql(ambiente, bancos_copia_ab):
     finally:
         estado.close()
     codigos_autosys = {r['CODIGO'] for r in OrigemDbf(PASTA_DBF).ler('ESTOQUE', campos=['CODIGO'])}
-    classes = classificar(difs, obtido, esperado, antes_n, preset, proprios, pes_antes, codigos_autosys)
+    codigos_alvo = {(l['PRD_CODIGO'] or '').strip()
+                    for l in ler_banco(ALVO, {'TB_PRODUTO': comparacao.TABELAS['TB_PRODUTO']})['TB_PRODUTO'].values()}
+    classes = classificar(difs, obtido, esperado, antes_n, preset, proprios, pes_antes, codigos_autosys,
+                          codigos_alvo)
     _mostrar_classes(classes)
     assert classes['fora'] == [], f"{len(classes['fora'])} diferenças fora das classes aceitas"
 
@@ -284,8 +287,9 @@ CLASSES = {
     'b': 'so_inclusao',
     'c': 'origem_prevalece: A = desejado do Autosys, B diferente',
     'd': 'item de lista em A e não em B, que o motor não incluiu',
-    'e': 'produto do Autosys apagado no UpSystem e recriado em A',
+    'e': 'apagado no UpSystem depois da migração, ainda no Autosys, recriado em A (produto, tributo, códigos de barras)',
     'f': 'pessoa reaproveitada em A, documento repetido em B',
+    'g': 'código de barras igual só a um código interno do MIRANTE_ALVO, que este banco não tem',
     'fora': 'fora das classes',
 }
 
@@ -304,7 +308,8 @@ def _regras(preset) -> tuple[dict, dict]:
     return regras, listas
 
 
-def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codigos_autosys) -> dict[str, list]:
+def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codigos_autosys,
+                codigos_alvo) -> dict[str, list]:
     regras, listas = _regras(preset)
     # (f): pessoa nova de B cujo documento já era de uma pessoa que existia, reaproveitada em A
     por_doc = {}
@@ -324,6 +329,14 @@ def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codi
     produtos_e = {k[-1] for k in obtido['TB_PRODUTO'].keys() - esperado['TB_PRODUTO'].keys()
                   if isinstance(k[-1], tuple) and k[-1][1].isdigit() and int(k[-1][1]) in codigos_autosys
                   and int(k[-1][1]) < maior_antes}
+    # (e) também: produto do Autosys que existia, cuja linha de tributo foi apagada no UpSystem depois da migração
+    # (o banco de antes não a tem); A a recria, e com ela os códigos de barras do produto
+    produto_autosys = {k[-1] for k in antes['TB_PRODUTO'] if isinstance(k[-1], int) and k[-1] in codigos_autosys}
+    sem_tributo = produto_autosys - {k[-1] for k in antes['TB_PRODUTO_TRIBUTO']}
+    partes_e = {'TB_PRODUTO_TRIBUTO', comparacao.BARRAS}
+    # (g): códigos internos que A tem (um código de barras igual a um deles nunca fica na lista)
+    codigos_a = {(l['PRD_CODIGO'] or '').strip() for l in obtido['TB_PRODUTO'].values()}
+    print(f'(e) produtos recriados: {sorted(produtos_e)}; produtos do Autosys sem tributo antes: {sorted(sem_tributo)}')
     pessoa_cols = comparacao.COLUNAS_PESSOA
     produto_cols = comparacao.COLUNAS_PRODUTO
 
@@ -346,6 +359,14 @@ def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codi
         if any(v in produtos_e for v in valores['produto']):
             classes['e'].append(d)
             continue
+        if d[2] == 'sobra' and d[0] in partes_e and any(v in sem_tributo for v in valores['produto']):
+            classes['e'].append(d)
+            continue
+        if d[0] == comparacao.BARRAS and d[2] == 'sobra':
+            codigo = (linha_de(d).get('PRDC_COD_BARRAS') or '').strip()
+            if codigo in codigos_alvo and codigo not in codigos_a:
+                classes['g'].append(d)
+                continue
         if len(d) == 5:
             tabela, _, coluna, va, vb = d
             r = regras.get((tabela, coluna), set())
