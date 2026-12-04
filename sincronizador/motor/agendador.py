@@ -141,8 +141,12 @@ class Perfil:
     conferencia_diaria: str = '12:00'
 
 
+PROJETO = Path(__file__).resolve().parents[2]
+
+
 def _raiz_perfis(raiz: Path | None) -> Path:
-    return Path(raiz) if raiz else Path(os.environ.get('SINC_PERFIS') or Path.cwd() / 'perfis')
+    """Pasta dos perfis: `raiz`, senão SINC_PERFIS, senão `perfis` na pasta do projeto (não a pasta atual)."""
+    return Path(raiz) if raiz else Path(os.environ.get('SINC_PERFIS') or PROJETO / 'perfis')
 
 
 def pasta_perfil(nome: str, raiz: Path | None = None) -> Path:
@@ -174,7 +178,7 @@ class Sincronizador:
         self.perfil = perfil
         pasta = pasta_perfil(perfil.nome, raiz)
         pasta.mkdir(parents=True, exist_ok=True)
-        raiz_presets = raiz_presets or Path(__file__).resolve().parents[2] / 'presets'
+        raiz_presets = raiz_presets or PROJETO / 'presets'
         self.preset = preset or carregar_preset(raiz_presets / perfil.preset, perfil.ajustes)
         self.origem = origem or OrigemDbf(perfil.pasta_origem)
         self.abrir_sessao = abrir_sessao or UpSystem(perfil.servidor, perfil.porta, perfil.banco, perfil.usuario,

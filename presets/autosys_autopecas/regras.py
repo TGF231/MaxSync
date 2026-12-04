@@ -16,7 +16,7 @@ import unicodedata
 import uuid
 from pathlib import Path
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 
 from sincronizador.motor import contexto
@@ -513,10 +513,8 @@ def produtos_e_suplentes(espelho: dict[tuple, dict], parametros: dict) -> tuple[
 
 
 def _inteiro(v, coluna: str, rot: str):
-    """Decimal em coluna inteira (PRD_ESTOQUE_MINIMO): só sem casas, como `Carga.ins` (senão perderia dado)."""
-    if v is None or v == v.to_integral_value():
-        return None if v is None else int(v)
-    raise ValueError(f'{rot}: {coluna} é inteiro e o valor {v} tem casas decimais')
+    """Decimal em coluna inteira (PRD_ESTOQUE_MINIMO); com casas decimais, arredondado (meio para cima)."""
+    return None if v is None else int(Decimal(v).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def _so_na_inclusao(ctx) -> dict[int, dict]:

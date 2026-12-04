@@ -422,7 +422,8 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             return res
         try:
             sessao.rollback()
-        finally:
-            res.erro = motivo
-            res.inseridos = res.atualizados = res.excluidos = res.campos = 0
+        except Exception as falha:  # o erro original, os avisos e o tempo ficam; a falha do desfazer é acrescentada
+            motivo += f' (o desfazer também falhou: {str(falha) or type(falha).__name__})'
+        res.erro = motivo
+        res.inseridos = res.atualizados = res.excluidos = res.campos = 0
     return res

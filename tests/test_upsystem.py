@@ -172,3 +172,20 @@ def test_conexoes_simultaneas_no_primeiro_uso(banco_teste):
                            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         assert r.returncode == 0, r.stderr[-800:]
         assert r.stdout.split(' ', 1)[0] == '0', r.stdout
+
+
+def test_identificador_com_quebra_de_linha_recusado():
+    from sincronizador.motor.destino.upsystem import validar_identificador
+    with pytest.raises(ValueError):
+        validar_identificador('TB_PRODUTO\n')
+
+
+@pytest.mark.integracao
+def test_sessao_somente_leitura_nao_grava(upsystem):
+    s = upsystem.abrir(somente_leitura=True)
+    try:
+        assert s.maior('TB_PROD_MARCA', 'PMAR_ID') >= 0
+        with pytest.raises(Exception):
+            s.inserir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': 999999, 'PMAR_DESCRICAO': 'X'})
+    finally:
+        s.fechar()

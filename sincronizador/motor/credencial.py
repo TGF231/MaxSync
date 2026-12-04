@@ -40,6 +40,14 @@ def proteger(texto: str) -> str:
     return base64.b64encode(_aplicar(_crypt32.CryptProtectData, texto.encode('utf-8'))).decode('ascii')
 
 
+class SenhaIlegivel(RuntimeError):
+    """A senha protegida do perfil não abre com o usuário atual do Windows."""
+
+
 def revelar(protegido: str) -> str:
-    bruto = base64.b64decode(protegido.encode('ascii'))
-    return _aplicar(_crypt32.CryptUnprotectData, bruto).decode('utf-8')
+    try:
+        bruto = base64.b64decode(protegido.encode('ascii'))
+        return _aplicar(_crypt32.CryptUnprotectData, bruto).decode('utf-8')
+    except (OSError, ValueError) as exc:
+        raise SenhaIlegivel('Não foi possível abrir a senha guardada no perfil: o perfil foi criado por outro usuário '
+                            'do Windows; recrie com perfil criar.') from exc

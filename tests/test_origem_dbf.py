@@ -108,3 +108,12 @@ def test_util_alterar_registro_no_lugar(tmp_path):
     assert lidos == [(7, 'A', Decimal('3.21'), '20261203120000'), (8, 'B', Decimal('2.50'), '20261201100000')]
     with pytest.raises(KeyError):
         alterar_registro(caminho, 'CODIGO', 9, {'PRECO': 1})
+
+
+def test_numero_nao_finito_vira_vazio_com_aviso(tmp_path):
+    gravar_dbf(tmp_path / 'T.DBF', CAMPOS, [{'CODIGO': 1, 'PRECO': 'NaN'}, {'CODIGO': 2, 'PRECO': 'Infinity'},
+                                            {'CODIGO': 3, 'PRECO': Decimal('1.50')}])
+    avisos = []
+    lidos = list(OrigemDbf(tmp_path).ler('T', avisos=avisos))
+    assert [r['PRECO'] for r in lidos] == [None, None, Decimal('1.50')]
+    assert avisos == ['T: 2 valores numéricos inválidos (NaN ou infinito) em PRECO, lidos como vazios']

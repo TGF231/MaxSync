@@ -297,3 +297,14 @@ def test_simular_com_adotar_nao_guarda_a_adocao(perfis, monkeypatch, capsys):
     finally:
         estado.close()
     assert len(criados) == 2
+
+
+def test_erro_de_arquivo_sem_errno(perfis, monkeypatch, capsys):
+    salvar_perfil(_perfil())
+
+    def falhar(perfil):
+        raise FileNotFoundError(2, 'No such file or directory', r'C:\origem\ESTOQUE.DBF')
+    monkeypatch.setattr(cli, '_criar_sincronizador', falhar)
+    assert cli.main(['ciclo', 'loja']) == 2
+    saida = capsys.readouterr().out
+    assert 'Errno' not in saida and r'C:\origem\ESTOQUE.DBF' in saida and 'não encontrado' in saida

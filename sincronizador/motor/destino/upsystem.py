@@ -8,7 +8,7 @@ FBCLIENT = r'C:/Program Files/Firebird/Firebird_5_0/fbclient.dll'
 # O firebird-driver publica a API antes de terminar de montá-la (`api.util` só vem no gancho LOADED):
 # threads que conectam juntas no primeiro uso veem `util` None. A carga é feita uma vez, sob trava.
 _CARGA_CLIENTE = threading.Lock()
-_IDENTIFICADOR = re.compile(r'^[A-Z0-9_$]+$')
+_IDENTIFICADOR = re.compile(r'[A-Z0-9_$]+')
 
 _TIPOS = {7: 'SMALLINT', 8: 'INTEGER', 10: 'FLOAT', 12: 'DATE', 13: 'TIME',
           14: 'CHAR', 16: 'BIGINT', 23: 'BOOLEAN', 27: 'DOUBLE', 35: 'TIMESTAMP',
@@ -17,7 +17,7 @@ _SUBTIPO_NUMERICO = {1: 'NUMERIC', 2: 'DECIMAL'}
 
 
 def validar_identificador(nome: str) -> str:
-    if not isinstance(nome, str) or not _IDENTIFICADOR.match(nome):
+    if not isinstance(nome, str) or not _IDENTIFICADOR.fullmatch(nome):
         raise ValueError(f'identificador inválido: {nome!r}')
     return nome
 
@@ -31,11 +31,12 @@ def _tipo(codigo, subtipo):
 
 
 class _SessaoFirebird:
-    def __init__(self, conexao):
+    def __init__(self, conexao, somente_leitura: bool = False):
         self._con = conexao
         self._tra = conexao.transaction_manager(TPB(
             isolation=Isolation.READ_COMMITTED_RECORD_VERSION,
-            access_mode=TraAccessMode.WRITE, lock_timeout=-1).get_buffer())
+            access_mode=TraAccessMode.READ if somente_leitura else TraAccessMode.WRITE,
+            lock_timeout=-1).get_buffer())
         self._tra.begin()
         self._cur = self._tra.cursor()
 
@@ -155,5 +156,6 @@ class UpSystem:
         finally:
             con.close()
 
-    def abrir(self) -> _SessaoFirebird:
-        return _SessaoFirebird(self._conectar())
+    def abrir(self, somente_leitura: bool = False) -> _SessaoFirebird:
+        """Sessão com transação própria; `somente_leitura`: transação READ ONLY (o banco recusa qualquer gravação)."""
+        return _SessaoFirebird(self._conectar(), somente_leitura)

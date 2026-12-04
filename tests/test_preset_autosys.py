@@ -44,7 +44,8 @@ def _cadastros(sessao) -> dict[str, set]:
 
 
 def _ler_alvo() -> dict[str, set]:
-    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir()
+    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir(
+        somente_leitura=True)
     try:
         return _cadastros(sessao)
     finally:
@@ -165,7 +166,8 @@ def _pessoas(sessao) -> dict[str, dict]:
 
 
 def _ler_pessoas_alvo() -> dict[str, dict]:
-    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir()
+    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir(
+        somente_leitura=True)
     try:
         return _pessoas(sessao)
     finally:
@@ -376,7 +378,8 @@ def _listas(sessao) -> dict[str, dict]:
 
 
 def _ler_produtos_alvo() -> dict[str, dict]:
-    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir()
+    sessao = UpSystem('localhost', 3050, ALVO, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir(
+        somente_leitura=True)
     try:
         return _produtos(sessao)
     finally:

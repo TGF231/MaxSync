@@ -58,8 +58,10 @@ def criar_perfil(nome: str, banco: dict, origem: Path = PASTA_DBF) -> None:
     assert codigo == 0, saida
 
 
-def _abrir(banco: str):
-    return UpSystem('localhost', 3050, banco, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir()
+def _abrir(banco: str, somente_leitura: bool = True):
+    """Sessão de leitura (transação READ ONLY: o MIRANTE_ALVO nunca é gravado); `somente_leitura=False` só nas cópias."""
+    return UpSystem('localhost', 3050, banco, os.environ['SINC_FB_USUARIO'], os.environ['SINC_FB_SENHA']).abrir(
+        somente_leitura=somente_leitura)
 
 
 def ler_banco(banco: str, tabelas=comparacao.TABELAS) -> dict:
@@ -169,7 +171,7 @@ def test_preco_no_ciclo_seguinte(migrado, tmp_path):
 
 # ---------------------------------------------------------------- 5. so_inclusao não volta
 def test_so_inclusao_nao_volta(migrado):
-    sessao = _abrir(migrado['banco'])
+    sessao = _abrir(migrado['banco'], somente_leitura=False)
     try:
         prd = sessao.ler('TB_PRODUTO', ['PRD_EMPRESA', 'PRD_ID'], ['PRD_TIPO_PRODUTO'], {'PRD_ID': 101})
         trib = sessao.ler('TB_PRODUTO_TRIBUTO', ['PRDT_EMPRESA', 'PRDT_PRODUTO'], ['PRDT_ICMS_CSOSN'],

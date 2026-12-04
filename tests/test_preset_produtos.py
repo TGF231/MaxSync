@@ -5,6 +5,7 @@ import os
 from collections import Counter
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -140,3 +141,10 @@ def test_codigo_s_mais_id_e_reservado_ao_proprio_produto(amb):
     r = amb.ciclo(completa=True)
     assert r.erro is None and (r.inseridos, r.atualizados, r.campos) == (0, 0, 0) and r.avisos == []
     assert amb.sessao.comandos == []
+
+
+def test_estoque_minimo_com_casas_arredonda(amb):
+    amb.gravar([{'CODIGO': 1, 'MINIMO': Decimal('2.5')}, {'CODIGO': 2, 'MINIMO': Decimal('1.25')}])
+    r = amb.ciclo()
+    assert r.erro is None
+    assert [amb.produtos()[i]['PRD_ESTOQUE_MINIMO'] for i in (1, 2)] == [3, 1]

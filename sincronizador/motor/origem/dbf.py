@@ -29,6 +29,10 @@ class _Cabecalho(NamedTuple):
     campos: list[_Campo]
 
 
+class _NaoFinito(Exception):
+    """Número NaN ou infinito no campo N/F: lido como vazio, com aviso."""
+
+
 def _numero(bruto: bytes, decimais: int) -> int | Decimal | None:
     s = bruto.decode('ascii', errors='replace').strip()
     if not s or s.startswith('*'):
@@ -37,6 +41,8 @@ def _numero(bruto: bytes, decimais: int) -> int | Decimal | None:
         d = Decimal(s)
     except InvalidOperation:
         return None
+    if not d.is_finite():
+        raise _NaoFinito
     if decimais == 0 and d == d.to_integral_value() and '.' not in s:
         return int(d)
     return d
@@ -115,13 +121,24 @@ class OrigemDbf:
             return [c.nome for c in self._cabecalho(f).campos]
 
     def ler(self, tabela: str, campo_alteracao: str | None = None, desde: str | None = None,
-            campos: list[str] | None = None) -> Iterator[dict]:
+            campos: list[str] | None = None, avisos: list[str] | None = None) -> Iterator[dict]:
         """Registros não excluídos, em dicionários com nomes em maiúsculas.
 
         Com `desde`, só decodifica o registro se o campo de alteração (AAAAMMDDhhmmss) for
         >= `desde`, ou estiver vazio/fora do formato (nesses casos o registro é sempre candidato).
         `campos` limita o que é decodificado; chave e alteração não são acrescentadas sozinhas.
+        Número NaN ou infinito é lido como vazio; ao fim da leitura, um aviso por campo vai para `avisos`.
         """
+        nao_finitos: dict[str, int] = {}
+        try:
+            yield from self._ler(tabela, campo_alteracao, desde, campos, nao_finitos)
+        finally:
+            if avisos is not None:
+                for nome, n in nao_finitos.items():
+                    qtd = '1 valor numérico inválido' if n == 1 else f'{n} valores numéricos inválidos'
+                    avisos.append(f'{tabela}: {qtd} (NaN ou infinito) em {nome}, lidos como vazios')
+
+    def _ler(self, tabela, campo_alteracao, desde, campos, nao_finitos: dict[str, int]) -> Iterator[dict]:
         with open(self._caminho(tabela), 'rb') as f:
             cab = self._cabecalho(f)
             por_nome = {c.nome: c for c in cab.campos}
@@ -156,4 +173,11 @@ class OrigemDbf:
                 reg = f.read(cab.tam_registro)
                 if len(reg) < cab.tam_registro:
                     return
-                yield {c.nome: _converter(c, reg[c.deslocamento:c.deslocamento + c.tamanho]) for c in pedidos}
+                saida = {}
+                for c in pedidos:
+                    try:
+                        saida[c.nome] = _converter(c, reg[c.deslocamento:c.deslocamento + c.tamanho])
+                    except _NaoFinito:
+                        saida[c.nome] = None
+                        nao_finitos[c.nome] = nao_finitos.get(c.nome, 0) + 1
+                yield saida

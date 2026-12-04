@@ -39,3 +39,16 @@ def test_conversao_desconhecida():
 
 def test_texto_bytes_sem_perda():
     assert converter('texto', b'a\x81b ') == 'a\x81b'
+
+
+def test_numero_nao_finito_e_vazio():
+    for v in ('NaN', 'nan', 'Infinity', '-inf', Decimal('NaN'), Decimal('Infinity'), float('nan')):
+        assert converter('numero', v) is None
+        assert converter('inteiro', v) is None
+
+
+def test_inteiro_com_casas_arredonda_meio_para_cima():
+    assert converter('inteiro', Decimal('2.5')) == 3
+    assert converter('inteiro', Decimal('2.499')) == 2
+    assert converter('inteiro', '-2.5') == -3
+    assert converter('inteiro', Decimal('7.000')) == 7

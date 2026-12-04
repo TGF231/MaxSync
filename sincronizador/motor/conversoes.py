@@ -1,7 +1,7 @@
 """Conversões nomeadas aplicadas ao valor de origem antes de gravar no destino."""
 import re
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Callable
 
 from .valores import decodificar, vazio
@@ -17,17 +17,20 @@ def _texto(v: Any, p: dict) -> str | None:
 
 
 def _numero(v: Any, p: dict) -> Decimal | None:
+    """Decimal do valor; vazio, texto que não é número, NaN e infinito: None."""
     if vazio(v) or isinstance(v, bool):
         return None
     try:
-        return v if isinstance(v, Decimal) else Decimal(str(v).strip())
+        d = v if isinstance(v, Decimal) else Decimal(str(v).strip())
     except InvalidOperation:
         return None
+    return d if d.is_finite() else None
 
 
 def _inteiro(v: Any, p: dict) -> int | None:
+    """Inteiro do valor; com casas decimais, arredondado (meio para cima)."""
     d = _numero(v, p)
-    return None if d is None or not d.is_finite() else int(d)
+    return None if d is None else int(d.quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def _codigo_zeros(v: Any, p: dict) -> str | None:

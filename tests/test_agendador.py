@@ -1,13 +1,14 @@
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from sincronizador.motor import agendador
 from sincronizador.motor.agendador import (CicloEmAndamento, Perfil, Sincronizador, carregar_perfil, executar_ciclo,
-                                           salvar_perfil)
+                                           pasta_perfil, salvar_perfil)
 from sincronizador.motor.ciclo import Resultado
 from sincronizador.motor.credencial import proteger
 
@@ -195,3 +196,13 @@ def test_duracao_de_cada_entidade(falso):
     falso.dorme = 0.05
     res = {r.entidade: r for r in executar_ciclo(preset_falso(a=[], b=['a']), None, falso.abrir, None)}
     assert all(0.04 <= r.segundos < 5 for r in res.values())
+
+
+def test_raiz_padrao_dos_perfis_e_a_do_projeto(tmp_path, monkeypatch):
+    from sincronizador.motor import agendador
+    monkeypatch.delenv('SINC_PERFIS', raising=False)
+    monkeypatch.chdir(tmp_path)
+    projeto = Path(agendador.__file__).resolve().parents[2]
+    assert pasta_perfil('loja') == projeto / 'perfis' / 'loja'
+    monkeypatch.setenv('SINC_PERFIS', str(tmp_path / 'outra'))
+    assert pasta_perfil('loja') == tmp_path / 'outra' / 'loja'

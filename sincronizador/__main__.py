@@ -294,8 +294,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f'erro: {exc}')
         return 2
     except Exception as exc:  # perfil ilegível, banco fora do ar etc.: uma linha, sem rastreamento
-        print(f'erro: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}')
+        print(f'erro: {_mensagem(exc)}')
         return 2
+
+
+def _mensagem(exc: Exception) -> str:
+    """Primeira linha da mensagem; erro de arquivo sem o "[Errno n]" do Python."""
+    if isinstance(exc, OSError) and exc.filename:
+        motivo = {FileNotFoundError: 'arquivo ou pasta não encontrado', PermissionError: 'sem permissão de acesso',
+                  IsADirectoryError: 'é uma pasta, não um arquivo'}.get(type(exc), exc.strerror or 'erro de acesso')
+        return f'{motivo}: {exc.filename}'
+    texto = str(exc.strerror if isinstance(exc, OSError) and exc.strerror else exc)
+    return texto.splitlines()[0] if texto else type(exc).__name__
 
 
 if __name__ == '__main__':

@@ -706,3 +706,16 @@ def test_leitura_em_bloco_chave_natural(tmp_path, monkeypatch):
     assert saidas['por_identidade'][0] == (None, 5, 0, [])
     assert saidas['em_bloco'][2] == [(tabela, {})]
     assert len(saidas['por_identidade'][2]) == 6
+
+
+def test_falha_no_desfazer_nao_esconde_o_erro(amb):
+    class Sessao(SessaoMemoria):
+        def rollback(self):
+            raise RuntimeError('conexão caiu')
+    amb.sessao = Sessao(chaves={TABELA: ['ID_MARCA']},
+                        falhar_em=lambda op, t, d: op == 'inserir' and d['ID_MARCA'] == 2)
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000'), _reg(2, 'BETA', '20261202100000')])
+    r = amb.ciclo()
+    assert r.erro == 'falha simulada em inserir TB_PROD_MARCA (o desfazer também falhou: conexão caiu)'
+    assert r.avisos == ['marcas: 1 código repetido na origem (2); vale o último registro']
+    assert amb.estado.marca('marcas') is None
