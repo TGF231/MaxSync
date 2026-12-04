@@ -1,4 +1,5 @@
 """Linha de comando: perfil, ciclo (guarda, adotar, saída, códigos de saída) e histórico, sem banco real."""
+import contextlib
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -147,6 +148,9 @@ class SincFalso:
         self.preset = self.origem = self.abrir_sessao = None
         self.chamadas = []
         self.fechado = False
+
+    def exclusivo(self):
+        return contextlib.nullcontext()
 
     def ciclo(self, simular=False, completa=False, ao_terminar=None):
         self.chamadas.append((simular, completa))
@@ -308,3 +312,18 @@ def test_erro_de_arquivo_sem_errno(perfis, monkeypatch, capsys):
     assert cli.main(['ciclo', 'loja']) == 2
     saida = capsys.readouterr().out
     assert 'Errno' not in saida and r'C:\origem\ESTOQUE.DBF' in saida and 'não encontrado' in saida
+
+
+def test_perfil_travado_por_outro_processo_sai_com_4(perfis, monkeypatch, capsys):
+    from sincronizador.motor.agendador import _TravaArquivo
+    criados = _sinc_memoria({}, monkeypatch, perfis)
+    (perfis / 'loja').mkdir(parents=True, exist_ok=True)
+    outro = _TravaArquivo(perfis / 'loja' / 'ciclo.lock')
+    assert outro.adquirir()
+    try:
+        monkeypatch.setattr(cli, 'adotar', lambda *a, **k: pytest.fail('adotar não pode rodar sem a trava'))
+        assert cli.main(['ciclo', 'loja', '--adotar']) == 4
+        assert 'em andamento' in capsys.readouterr().out
+    finally:
+        outro.liberar()
+    assert criados[0].estado.historico() == []

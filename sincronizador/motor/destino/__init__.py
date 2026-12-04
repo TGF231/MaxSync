@@ -1,8 +1,19 @@
 from typing import Protocol
 
 
+class RegistroRecusado(RuntimeError):
+    """O banco recusou um registro (valor fora da faixa, restrição): só a identidade dele fica de fora do ciclo."""
+
+
+class ConflitoDeTrava(RuntimeError):
+    """Registro travado por outra transação além da espera configurada: a entidade falha e tenta no próximo ciclo."""
+
+
 class Sessao(Protocol):
-    """Uma conexão com transação própria; uma por entidade/thread."""
+    """Uma conexão com transação própria; uma por entidade/thread.
+
+    Gravação que o banco recusa por causa do registro levanta `RegistroRecusado`; trava de outra transação que não
+    se desfaz na espera, `ConflitoDeTrava`; qualquer outra falha (conexão) sobe como veio."""
 
     def ler(self, tabela: str, chave: list[str], colunas: list[str] | None = None,
             filtro: dict | None = None) -> dict[tuple, dict]: ...
@@ -16,6 +27,12 @@ class Sessao(Protocol):
     def maior(self, tabela: str, coluna: str) -> int: ...
 
     def colunas(self, tabela: str) -> dict[str, str]: ...
+
+    def savepoint(self, nome: str) -> None:
+        """Marca um ponto da transação (o mesmo nome de novo troca o ponto)."""
+
+    def rollback_to(self, nome: str) -> None:
+        """Desfaz o que veio depois do ponto `nome`; a transação continua."""
 
     def commit(self) -> None: ...
 

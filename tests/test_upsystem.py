@@ -189,3 +189,57 @@ def test_sessao_somente_leitura_nao_grava(upsystem):
             s.inserir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': 999999, 'PMAR_DESCRICAO': 'X'})
     finally:
         s.fechar()
+
+
+@pytest.mark.integracao
+def test_trava_de_outra_transacao_vira_erro_da_tabela(upsystem, monkeypatch):
+    """Registro travado por outra transação: espera `ESPERA_TRAVA_S` (30 s) e vira ConflitoDeTrava com o nome da
+    tabela, em vez de esperar para sempre."""
+    from sincronizador.motor.destino import ConflitoDeTrava
+    from sincronizador.motor.destino import upsystem as modulo
+    monkeypatch.setattr(modulo, 'ESPERA_TRAVA_S', 1)
+    a, b = upsystem.abrir(), upsystem.abrir()
+    try:
+        a.inserir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': 990001, 'PMAR_DESCRICAO': 'TRAVA'})
+        a.commit()
+        a.atualizar('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': 990001}, {'PMAR_DESCRICAO': 'A'})
+        with pytest.raises(ConflitoDeTrava) as exc:
+            b.atualizar('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': 990001}, {'PMAR_DESCRICAO': 'B'})
+        assert 'TB_PROD_MARCA' in str(exc.value)
+    finally:
+        a.rollback()
+        b.fechar()
+        a.excluir('TB_PROD_MARCA', {'PMAR_EMPRESA': 1, 'PMAR_ID': 990001})
+        a.commit()
+        a.fechar()
+
+
+def test_espera_de_trava_padrao_e_30_s():
+    from sincronizador.motor.destino import upsystem as modulo
+    assert modulo.ESPERA_TRAVA_S == 30
+
+
+def test_memoria_savepoint_desfaz_so_o_que_veio_depois():
+    s = SessaoMemoria({'T': [{'ID': 1, 'N': 'a'}, {'ID': 2, 'N': 'b'}]}, chaves={'T': ['ID']})
+    s.inserir('T', {'ID': 3, 'N': 'c'})
+    s.savepoint('P')
+    s.inserir('T', {'ID': 4, 'N': 'd'})
+    s.atualizar('T', {'ID': 1}, {'N': 'z'})
+    s.excluir('T', {'ID': 2})
+    s.rollback_to('P')
+    assert s.ler('T', ['ID']) == {(1,): {'ID': 1, 'N': 'a'}, (2,): {'ID': 2, 'N': 'b'}, (3,): {'ID': 3, 'N': 'c'}}
+    assert [c[0] for c in s.comandos] == ['inserir']
+    s.savepoint('P')  # o mesmo nome troca o ponto
+    s.inserir('T', {'ID': 5})
+    s.savepoint('P')
+    s.inserir('T', {'ID': 6})
+    s.rollback_to('P')
+    assert sorted(k for (k,) in s.ler('T', ['ID'])) == [1, 2, 3, 5]
+
+
+def test_memoria_recusar_em():
+    from sincronizador.motor.destino import RegistroRecusado
+    s = SessaoMemoria({'T': []}, recusar_em=lambda op, t, d: d.get('ID') == 2)
+    s.inserir('T', {'ID': 1})
+    with pytest.raises(RegistroRecusado):
+        s.inserir('T', {'ID': 2})

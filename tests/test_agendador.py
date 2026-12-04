@@ -206,3 +206,58 @@ def test_raiz_padrao_dos_perfis_e_a_do_projeto(tmp_path, monkeypatch):
     assert pasta_perfil('loja') == projeto / 'perfis' / 'loja'
     monkeypatch.setenv('SINC_PERFIS', str(tmp_path / 'outra'))
     assert pasta_perfil('loja') == tmp_path / 'outra' / 'loja'
+
+
+def test_dois_sincronizadores_no_mesmo_perfil_um_ciclo_por_vez(tmp_path, falso):
+    """A trava é do perfil (arquivo ciclo.lock travado pelo sistema), não só da instância: outro Sincronizador do
+    mesmo perfil, noutra thread (ou noutro processo), recebe CicloEmAndamento."""
+    falso.dorme = 0.3
+    a, b = _sinc(tmp_path, falso), _sinc(tmp_path, falso)
+    try:
+        saida = []
+        t = threading.Thread(target=lambda: saida.append(a.ciclo()))
+        t.start()
+        time.sleep(0.1)
+        with pytest.raises(CicloEmAndamento):
+            b.ciclo()
+        t.join()
+        assert len(saida[0]) == 2
+        assert len(b.ciclo()) == 2  # liberada no fim do ciclo de a
+    finally:
+        a.fechar()
+        b.fechar()
+
+
+def test_arquivo_de_trava_que_sobrou_nao_bloqueia(tmp_path, falso):
+    (tmp_path / 'cli').mkdir()
+    (tmp_path / 'cli' / 'ciclo.lock').write_bytes(b'')  # sobra de um processo que morreu
+    s = _sinc(tmp_path, falso)
+    try:
+        assert len(s.ciclo()) == 2
+    finally:
+        s.fechar()
+
+
+_OUTRO_PROCESSO = """
+import sys, time
+from sincronizador.motor.agendador import _TravaArquivo
+t = _TravaArquivo(sys.argv[1])
+print(t.adquirir(), flush=True)
+"""
+
+
+def test_trava_vale_entre_processos(tmp_path, falso):
+    import subprocess
+    import sys
+    falso.dorme = 1.0
+    s = _sinc(tmp_path, falso)
+    try:
+        t = threading.Thread(target=s.ciclo)
+        t.start()
+        time.sleep(0.2)
+        r = subprocess.run([sys.executable, '-c', _OUTRO_PROCESSO, str(tmp_path / 'cli' / 'ciclo.lock')],
+                           capture_output=True, text=True, timeout=60, cwd=str(Path(agendador.__file__).parents[2]))
+        t.join()
+        assert r.stdout.strip() == 'False', r.stderr[-500:]
+    finally:
+        s.fechar()

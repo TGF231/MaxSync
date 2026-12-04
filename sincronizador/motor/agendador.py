@@ -4,14 +4,17 @@
 todas as suas dependências terminaram sem erro (sem níveis fixos); dependência com erro vira
 `Resultado` com erro, sem rodar. Cada entidade abre e fecha a própria sessão na sua thread.
 `Sincronizador` é a entrada única de um perfil: mantém o pool e o estado vivos entre ciclos e
-recusa um segundo ciclo simultâneo.
+recusa um segundo ciclo simultâneo do perfil, na mesma instância ou em outra (outra thread ou outro processo),
+pela trava do sistema no arquivo `perfis/<nome>/ciclo.lock`.
 """
 import json
+import msvcrt
 import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from concurrent.futures import FIRST_COMPLETED, Executor, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -30,6 +33,37 @@ _NOME_VALIDO = re.compile(r'[A-Za-z0-9_-]+')
 
 class CicloEmAndamento(RuntimeError):
     pass
+
+
+class _TravaArquivo:
+    """Trava do sistema (msvcrt, sem espera) no 1º byte de um arquivo. Vale entre processos e entre instâncias; o
+    sistema a solta se o processo morrer, então um arquivo que sobrou não bloqueia nada (conta a trava, não o
+    arquivo existir)."""
+
+    def __init__(self, caminho):
+        self.caminho = Path(caminho)
+        self._arquivo = None
+
+    def adquirir(self) -> bool:
+        arquivo = open(self.caminho, 'a+b')
+        try:
+            arquivo.seek(0)
+            msvcrt.locking(arquivo.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            arquivo.close()
+            return False
+        self._arquivo = arquivo
+        return True
+
+    def liberar(self) -> None:
+        arquivo, self._arquivo = self._arquivo, None
+        if arquivo is None:
+            return
+        try:
+            arquivo.seek(0)
+            msvcrt.locking(arquivo.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            arquivo.close()
 
 
 def _validar(preset: Preset) -> None:
@@ -186,18 +220,35 @@ class Sincronizador:
         self.estado = Estado(pasta / 'estado.sqlite')
         self._executor = ThreadPoolExecutor(max_workers=max_threads)
         self._max_threads = max_threads
-        self._trava = threading.Lock()
+        self._trava = threading.RLock()  # reentrante: `exclusivo` em volta de `ciclo` na mesma thread
+        self._arquivo = _TravaArquivo(pasta / 'ciclo.lock')
+        self._niveis = 0
 
-    def ciclo(self, simular: bool = False, completa: bool = False,
-              ao_terminar: Callable[[Resultado], None] | None = None) -> list[Resultado]:
+    @contextmanager
+    def exclusivo(self) -> Iterator[None]:
+        """Só um ciclo do perfil por vez: nesta instância (outra thread) e em qualquer outra instância ou processo.
+        Ocupado: CicloEmAndamento. Reentrante na mesma thread (ex.: adotar e ciclo da linha de comando)."""
         if not self._trava.acquire(blocking=False):
             raise CicloEmAndamento('Já existe um ciclo em andamento neste perfil.')
         try:
+            if self._niveis == 0 and not self._arquivo.adquirir():
+                raise CicloEmAndamento('Já existe um ciclo em andamento neste perfil (em outro processo).')
+            self._niveis += 1
+            try:
+                yield
+            finally:
+                self._niveis -= 1
+                if self._niveis == 0:
+                    self._arquivo.liberar()
+        finally:
+            self._trava.release()
+
+    def ciclo(self, simular: bool = False, completa: bool = False,
+              ao_terminar: Callable[[Resultado], None] | None = None) -> list[Resultado]:
+        with self.exclusivo():
             return executar_ciclo(self.preset, self.origem, self.abrir_sessao, self.estado, simular=simular,
                                   completa=completa, max_threads=self._max_threads, ao_terminar=ao_terminar,
                                   executor=self._executor)
-        finally:
-            self._trava.release()
 
     def fechar(self) -> None:
         with self._trava:  # espera um ciclo em andamento terminar

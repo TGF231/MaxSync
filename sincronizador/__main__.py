@@ -163,6 +163,17 @@ def _copia_do_estado(estado: Estado, pasta: Path) -> Estado:
 def _ciclo(a) -> int:
     perfil = _carregar(a.nome)
     sinc = _criar_sincronizador(perfil)
+    try:
+        with sinc.exclusivo():  # adotar, guarda e ciclo: nenhum outro ciclo do perfil no meio
+            return _ciclo_exclusivo(a, sinc)
+    except CicloEmAndamento as exc:
+        print(f'{exc} Tente de novo quando ele terminar.')
+        return 4
+    finally:
+        sinc.fechar()
+
+
+def _ciclo_exclusivo(a, sinc) -> int:
     estado_real, temporario = sinc.estado, None
     try:
         completa = a.completa
@@ -184,19 +195,13 @@ def _ciclo(a) -> int:
                 print(linha, flush=True)
 
         inicio = time.perf_counter()
-        try:
-            resultados = sinc.ciclo(simular=a.simular, completa=completa, ao_terminar=ao_terminar)
-        except CicloEmAndamento as exc:
-            print(f'{exc} Tente de novo quando ele terminar.')
-            return 4
+        resultados = sinc.ciclo(simular=a.simular, completa=completa, ao_terminar=ao_terminar)
         print(linha_total(resultados, time.perf_counter() - inicio, a.simular))
         return 1 if any(r.erro for r in resultados) else 0
     finally:
         if temporario is not None:
             sinc.estado.close()
             sinc.estado = estado_real
-        sinc.fechar()
-        if temporario is not None:
             temporario.cleanup()
 
 
