@@ -153,8 +153,28 @@ def test_localizacao_do_produto_e_do_suplente(amb):
         amb.ciclo(n)
     r = amb.ciclo('localizacao')
     assert (r.inseridos, r.excluidos) == (1, 1)
-    assert amb.linhas(ENDERECO, 'PEND_ID', 'PEND_PRODUTO', 'PEND_ENDERECO') == [
-        (1, 100, ends[('A1',)]), (3, sup, ends[('A1',)]), (4, 101, ends[('A1',)])]
+    # a própria B2 sai no mesmo ciclo: a nova continua principal
+    assert amb.linhas(ENDERECO, 'PEND_ID', 'PEND_PRODUTO', 'PEND_ENDERECO', 'PEND_PRINCIPAL') == [
+        (1, 100, ends[('A1',)], 'S'), (3, sup, ends[('A1',)], 'S'), (4, 101, ends[('A1',)], 'S')]
+
+
+def test_localizacao_nova_nao_e_principal_quando_o_usuario_ja_tem_uma(amb):
+    """Produto com localização principal incluída à mão (não própria) recebe a do Autosys como 'N'; o ciclo
+    seguinte, normal ou completo, não grava nada."""
+    amb.gravar([{'CODIGO': 100}, {'CODIGO': 101}])
+    amb.sincronizar()
+    amb.a_mao(ENDERECO, {'PEND_ID': 900, 'PEND_PRODUTO': 100, 'PEND_ENDERECO': 77, 'PEND_PRINCIPAL': 'S',
+                         'PEND_EMPRESA': 1, 'PEND_VARIACAO': 0})
+    amb.gravar([{'CODIGO': 100, 'LOCALIZA': 'A1', 'DT_UPGRADE': '20261203100000'},
+                {'CODIGO': 101, 'LOCALIZA': 'A1', 'DT_UPGRADE': '20261203100000'}])
+    assert _sem_gravacao(amb.sincronizar()) == {'enderecos': (1, 0, 0), 'localizacao': (2, 0, 0)}
+    a1 = amb.estado.ids('enderecos')[('A1',)]
+    assert amb.linhas(ENDERECO, 'PEND_PRODUTO', 'PEND_ENDERECO', 'PEND_PRINCIPAL') == [
+        (100, a1, 'N'), (100, 77, 'S'), (101, a1, 'S')]
+    amb.sessao.comandos.clear()
+    assert _sem_gravacao(amb.sincronizar()) == {}
+    assert _sem_gravacao(amb.sincronizar(completa=True)) == {}
+    assert amb.sessao.comandos == []
 
 
 def test_similares_em_estrela_e_raiz_que_muda(amb):

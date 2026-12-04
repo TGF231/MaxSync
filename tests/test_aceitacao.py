@@ -25,7 +25,9 @@ import sincronizador.__main__ as cli
 from sincronizador.motor.agendador import carregar_perfil, pasta_perfil, salvar_perfil
 from sincronizador.motor.destino.upsystem import UpSystem
 from sincronizador.motor.estado import Estado
+from sincronizador.motor.mapeamento import carregar_preset
 from sincronizador.motor.origem.dbf import OrigemDbf
+from sincronizador.motor.valores import vazio
 from tests import comparacao
 from tests.util_dbf import alterar_registro
 
@@ -33,6 +35,7 @@ MIRANTE = Path(r'C:\Users\User\Desktop\99-MIGRACAO\99.01-EM ANDAMENTO\MIRANTE')
 PASTA_DBF = MIRANTE / 'DBF_2026-12-03'
 ALVO = r'C:\UpSystem\Dados\MIRANTE_ALVO_2026-12-03.FDB'
 SQL = MIRANTE / 'atualizacao_2026-12-03.sql'
+PRESET = Path(__file__).resolve().parents[1] / 'presets' / 'autosys_autopecas'
 ISQL = 'C:/Program Files/Firebird/Firebird_5_0/isql.exe'
 DIA_GERADO = date(2026, 12, 3)  # dia em que o migrador gerou o alvo e o .sql (as datas "de hoje" deles)
 PRODUTO_PRECO = 100  # produto do Autosys sem suplentes (CONTROLE1..5 vazios)
@@ -227,6 +230,9 @@ def _identidades(dados: dict, prd_antes: set, pes_antes: set, pend_antes: set, p
 
 
 def test_sobre_banco_em_uso_igual_ao_sql(ambiente, bancos_copia_ab):
+    """O .sql do migrador compara três estados (BASE, ALVO, ATUAL); o motor aplica regras por campo, sem BASE. Cada
+    diferença A (motor) × B (.sql) tem de cair numa das classes aceitas pelo controlador (`classificar`); sobrou
+    alguma, o teste falha."""
     a, b = bancos_copia_ab
     tabelas = {t: c for t, c in comparacao.TABELAS.items() if t != 'TB_PRODUTO_ESTOQUE'}  # estoque fora
     antes = ler_banco(a['banco'], tabelas)
@@ -240,39 +246,134 @@ def test_sobre_banco_em_uso_igual_ao_sql(ambiente, bancos_copia_ab):
     codigo, saida = rodar('ciclo', 'aceite_a', '--adotar')
     print(f'\nadotar + ciclo (CLI, DADOS - Copia): {time.perf_counter() - inicio:.1f} s\n{saida}')
     assert codigo == 0, saida
+    # A = o desejado do Autosys: um ciclo completo relê tudo e não tem o que gravar
+    codigo, saida = rodar('ciclo', 'aceite_a', '--completa')
+    assert codigo == 0 and TOTAL_SEM_GRAVAR in _total(saida), saida
     inicio = time.perf_counter()
     _rodar_sql(b)
     print(f'.sql pelo isql: {time.perf_counter() - inicio:.1f} s')
 
     dados_a, dados_b = ler_banco(a['banco'], tabelas), ler_banco(b['banco'], tabelas)
     ids = (prd_antes, pes_antes, pend_antes, prds_antes)
-    obtido = comparacao.normalizar(dados_a, **_identidades(dados_a, *ids))
+    ident_a = _identidades(dados_a, *ids)
+    obtido = comparacao.normalizar(dados_a, **ident_a)
     esperado = comparacao.normalizar(dados_b, **_identidades(dados_b, *ids))
+    antes_n = comparacao.normalizar(antes, **_identidades(antes, *ids))
     difs = comparacao.diferencas(obtido, esperado, DIA_GERADO)
-    _mostrar(difs, comparacao.normalizar(antes, **_identidades(antes, *ids)))
-    assert difs == [], len(difs)
+
+    preset = carregar_preset(PRESET)
+    estado = Estado(pasta_perfil('aceite_a') / 'estado.sqlite')
+    try:
+        funcoes = comparacao.funcoes_por_coluna(**ident_a)
+        proprios = {}
+        for ent in preset.entidades.values():
+            if ent.tipo == 'lista':
+                proprios[ent.nome] = {tuple(funcoes[c](v) if c in funcoes and v is not None else v
+                                            for c, v in zip(ent.chave_destino, item))
+                                      for item in estado.proprios(ent.nome)}
+    finally:
+        estado.close()
+    codigos_autosys = {r['CODIGO'] for r in OrigemDbf(PASTA_DBF).ler('ESTOQUE', campos=['CODIGO'])}
+    classes = classificar(difs, obtido, esperado, antes_n, preset, proprios, pes_antes, codigos_autosys)
+    _mostrar_classes(classes)
+    assert classes['fora'] == [], f"{len(classes['fora'])} diferenças fora das classes aceitas"
 
 
-def _mostrar(difs: list[tuple], antes: dict) -> None:
-    """Resumo das diferenças A × B com o valor de antes (DADOS - Copia): quem gravou o quê, e até 5 exemplos."""
-    print('diferenças A (motor) x B (.sql) por tabela e coluna:', dict(comparacao.resumo(difs)))
-    quem: dict = {}
-    exemplos: dict = {}
+CLASSES = {
+    'a': 'preenche_vazio com valor em A',
+    'b': 'so_inclusao',
+    'c': 'origem_prevalece: A = desejado do Autosys, B diferente',
+    'd': 'item de lista em A e não em B, que o motor não incluiu',
+    'e': 'produto do Autosys apagado no UpSystem e recriado em A',
+    'f': 'pessoa reaproveitada em A, documento repetido em B',
+    'fora': 'fora das classes',
+}
+
+
+def _regras(preset) -> tuple[dict, dict]:
+    """(tabela, coluna) -> regras do mapeamento; tabela -> entidade das listas."""
+    regras: dict = {}
+    listas = {}
+    for ent in preset.entidades.values():
+        if ent.tipo == 'lista':
+            listas[ent.tabela_destino] = ent
+        for c in ent.campos:
+            tabela, coluna = ((ent.tabela_destino, c.destino) if isinstance(ent.tabela_destino, str)
+                              else c.destino.split('.', 1))
+            regras.setdefault((tabela, coluna), set()).add(str(c.regra))
+    return regras, listas
+
+
+def classificar(difs, obtido, esperado, antes, preset, proprios, pes_antes, codigos_autosys) -> dict[str, list]:
+    regras, listas = _regras(preset)
+    # (f): pessoa nova de B cujo documento já era de uma pessoa que existia, reaproveitada em A
+    por_doc = {}
+    for (pid,), l in obtido['TB_PESSOA'].items():
+        doc = _digitos(l['PES_CNPJ_CPF'])
+        if pid in pes_antes and len(set(doc)) > 1:
+            por_doc.setdefault(doc, set()).add(pid)
+    pessoas_f = set()
+    for (pid,), _ in esperado['TB_PESSOA'].items():
+        if isinstance(pid, tuple) and pid[1][0] == 'doc' and pid[1][1] in por_doc and (pid,) not in obtido['TB_PESSOA']:
+            pessoas_f |= {pid, *por_doc[pid[1][1]]}
+    # (e): produto que A criou, com código do Autosys, que nem o banco de antes nem B têm, num trecho de códigos já
+    # migrado (o banco de antes tem códigos do Autosys maiores): foi apagado no UpSystem
+    maior_antes = max((int(l['PRD_CODIGO']) for l in antes['TB_PRODUTO'].values()
+                       if (l['PRD_CODIGO'] or '').strip().isdigit() and int(l['PRD_CODIGO']) in codigos_autosys),
+                      default=0)
+    produtos_e = {k[-1] for k in obtido['TB_PRODUTO'].keys() - esperado['TB_PRODUTO'].keys()
+                  if isinstance(k[-1], tuple) and k[-1][1].isdigit() and int(k[-1][1]) in codigos_autosys
+                  and int(k[-1][1]) < maior_antes}
+    pessoa_cols = comparacao.COLUNAS_PESSOA
+    produto_cols = comparacao.COLUNAS_PRODUTO
+
+    def linha_de(d):
+        return (obtido if d[2] == 'sobra' else esperado)[d[0]].get(d[1]) or {}
+
+
+    classes: dict[str, list] = {c: [] for c in CLASSES}
     for d in difs:
-        tipo = (d[0], d[2])
+        if len(d) == 3:  # linha inteira: qualquer coluna de pessoa ou produto
+            linha = linha_de(d)
+            valores = {'pessoa': [linha.get(c) for c in pessoa_cols], 'produto': [linha.get(c) for c in produto_cols]}
+        else:  # coluna: a chave da linha e a própria coluna, se for de pessoa ou produto
+            chave = dict(zip(comparacao.TABELAS[d[0]], d[1]))
+            valores = {t: [v for c, v in chave.items() if c in cols] + ([d[3], d[4]] if d[2] in cols else [])
+                       for t, cols in (('pessoa', pessoa_cols), ('produto', produto_cols))}
+        if any(v in pessoas_f for v in valores['pessoa']):
+            classes['f'].append(d)
+            continue
+        if any(v in produtos_e for v in valores['produto']):
+            classes['e'].append(d)
+            continue
         if len(d) == 5:
-            v = antes.get(d[0], {}).get(d[1], {}).get(d[2], '(sem linha antes)')
-            lado = 'só o .sql gravou' if d[3] == v else 'só o motor gravou' if d[4] == v else 'os dois gravaram'
-            quem.setdefault(tipo, {}).setdefault(lado, 0)
-            quem[tipo][lado] += 1
-            d = (*d, v)
+            tabela, _, coluna, va, vb = d
+            r = regras.get((tabela, coluna), set())
+            if r == {'preenche_vazio'} and not vazio(va):
+                classes['a'].append(d)
+            elif r == {'so_inclusao'}:
+                classes['b'].append(d)
+            elif r == {'origem_prevalece'}:  # A = desejado (o ciclo completo seguinte não grava nada); B ≠ A
+                v = antes.get(tabela, {}).get(d[1], {}).get(coluna, '(sem linha antes)')
+                classes['c'].append((*d, 'B = antes' if vb == v else f'B ≠ antes ({v!r})'))
+            else:
+                classes['fora'].append(d)
+        elif d[2] == 'sobra' and d[0] in listas:
+            ent = listas[d[0]]
+            item = tuple(linha.get(c) for c in ent.chave_destino)
+            (classes['fora'] if item in proprios[ent.nome] else classes['d']).append(d)
         else:
-            lado = 'existia antes' if d[1] in antes.get(d[0], {}) else 'nova'
-            quem.setdefault(tipo, {}).setdefault(lado, 0)
-            quem[tipo][lado] += 1
-        if len(exemplos.setdefault(tipo, [])) < 5:
-            exemplos[tipo].append(d)
-    for tipo, lados in quem.items():
-        print(f'  {tipo}: {lados}')
-        for d in exemplos[tipo]:
-            print(f'      {d}'[:600])
+            classes['fora'].append(d)
+    return classes
+
+
+def _mostrar_classes(classes: dict[str, list]) -> None:
+    print('diferenças A (motor) x B (.sql) por classe:', {c: len(v) for c, v in classes.items()})
+    for c, lista in classes.items():
+        if not lista:
+            continue
+        print(f'  ({c}) {CLASSES[c]}: {len(lista)}', dict(comparacao.resumo(lista)))
+        if c == 'c':
+            print('      B = antes:', sum(1 for d in lista if d[-1] == 'B = antes'), 'de', len(lista))
+        for d in (lista if c == 'fora' else lista[:2]):
+            print(f'      {d}'[:500])

@@ -923,7 +923,33 @@ def _localizacao(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     for n in novos:
         if (n['SUPLENTE_DE'],) in alterados or antes.get(n['IDENT']) != n['SUPLENTE_DE']:
             incluir(n['IDENT'], n)
+    # o item novo só é o principal se o produto não tiver outro principal que fica (PEND_PRINCIPAL é só na inclusão)
+    ids = {k: ctx.id_conhecido('produtos', k) for k, itens in saida.items() if itens}
+    com_principal = _com_principal_do_usuario(ctx, [i for i in ids.values() if i is not None])
+    for k, pid in ids.items():
+        if pid is not None and canonico(pid) in com_principal:
+            for item in saida[k].values():
+                item['PEND_PRINCIPAL'] = 'N'
     return saida
+
+
+def _com_principal_do_usuario(ctx, donos: list[int]) -> set:
+    """Produtos (PRD_ID canônico) que têm localização principal que não é própria do motor: essa fica, então o
+    item que o motor inclui não é principal. A própria que deixou de ser desejada sai neste ciclo e não conta (o
+    produto que muda de lugar continua com um principal)."""
+    if not donos:
+        return set()
+    colunas = ['PEND_PRODUTO', 'PEND_ENDERECO']
+    if len(donos) > contexto.LIMITE_EM_BLOCO:
+        linhas = ctx.sessao.ler('TB_PRODUTO_ENDERECO', ['PEND_ID'], colunas, {'PEND_PRINCIPAL': 'S'}).values()
+    else:
+        linhas = [l for d in donos for l in ctx.sessao.ler('TB_PRODUTO_ENDERECO', ['PEND_ID'], colunas,
+                                                             {'PEND_PRODUTO': d, 'PEND_PRINCIPAL': 'S'}).values()]
+    proprios = {(canonico(p), canonico(e)) for p, e in ctx.proprios('localizacao')}
+    alvo = {canonico(d) for d in donos}
+    return {canonico(l['PEND_PRODUTO']) for l in linhas
+            if canonico(l['PEND_PRODUTO']) in alvo
+            and (canonico(l['PEND_PRODUTO']), canonico(l['PEND_ENDERECO'])) not in proprios}
 
 
 def _similares(ctx, alterados: set[tuple]) -> dict[tuple, dict]:

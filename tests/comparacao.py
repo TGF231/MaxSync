@@ -44,12 +44,18 @@ def _mesmo(v):
     return v
 
 
+def funcoes_por_coluna(produto: Callable = _mesmo, pessoa: Callable = _mesmo, grupo: Callable = _mesmo,
+                       substituto: Callable = _mesmo) -> dict[str, Callable]:
+    """Coluna -> função de identidade (as colunas que guardam um ID de produto, pessoa, grupo ou item de lista)."""
+    return {**dict.fromkeys(COLUNAS_PRODUTO, produto), **dict.fromkeys(COLUNAS_PESSOA, pessoa),
+            **dict.fromkeys(COLUNAS_GRUPO, grupo), **dict.fromkeys(SUBSTITUTOS, substituto)}
+
+
 def normalizar(dados: dict[str, dict[tuple, dict]], produto: Callable = _mesmo, pessoa: Callable = _mesmo,
                grupo: Callable = _mesmo, substituto: Callable = _mesmo) -> dict[str, dict[tuple, dict]]:
     """Troca IDs por identidades. `grupo` pode devolver None para tirar a linha (grupo fora da comparação).
     Tabela de chave substituta: a chave vira (identidade do ID, linha inteira), para não colidir entre itens novos."""
-    funcoes = {**dict.fromkeys(COLUNAS_PRODUTO, produto), **dict.fromkeys(COLUNAS_PESSOA, pessoa),
-               **dict.fromkeys(COLUNAS_GRUPO, grupo), **dict.fromkeys(SUBSTITUTOS, substituto)}
+    funcoes = funcoes_por_coluna(produto, pessoa, grupo, substituto)
     saida: dict[str, dict[tuple, dict]] = {}
     for tabela, linhas in dados.items():
         chave = TABELAS[tabela]
