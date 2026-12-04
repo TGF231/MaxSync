@@ -1,6 +1,7 @@
 """Linha de comando: perfil, ciclo (guarda, adotar, saída, códigos de saída) e histórico, sem banco real."""
 import contextlib
 import json
+from types import SimpleNamespace
 from decimal import Decimal
 from pathlib import Path
 
@@ -102,7 +103,7 @@ def test_guarda_deixa_banco_vazio(perfis, monkeypatch):
     monkeypatch.setattr(Sincronizador, 'ciclo', lambda self, simular=False, completa=False, ao_terminar=None:
                         chamadas.append((simular, completa)) or [])
     assert cli.main(['ciclo', 'loja', '--simular']) == 0
-    assert chamadas == [(True, False)]
+    assert chamadas == [(True, True)]  # perfil novo: a conferência diária está devida
 
 
 def test_adotar_recusado_com_estado_de_outras_identidades(perfis, monkeypatch, capsys):
@@ -148,6 +149,11 @@ class SincFalso:
         self.preset = self.origem = self.abrir_sessao = None
         self.chamadas = []
         self.fechado = False
+        self.devida = False
+        self.perfil = SimpleNamespace(conferencia_diaria='12:00')
+
+    def conferencia_devida(self):
+        return self.devida
 
     def exclusivo(self):
         return contextlib.nullcontext()
@@ -205,6 +211,17 @@ def test_saida_simulada_e_com_erro(perfis, tmp_path, monkeypatch, capsys):
     assert linhas[5] == '  erro: Dependência com erro: produtos'
     assert linhas[-1].startswith('total: 2 lidos · 2 alterados · 2 incluídos · 0 atualizados · 0 excluídos · ')
     assert linhas[-1].endswith('(simulado) · 2 entidades com erro')
+
+
+def test_conferencia_diaria_avisa_que_o_ciclo_roda_completo(perfis, tmp_path, monkeypatch, capsys):
+    salvar_perfil(_perfil())
+    sinc = SincFalso([Resultado('marcas')], None, tmp_path)
+    sinc.devida = True
+    monkeypatch.setattr(cli, '_criar_sincronizador', lambda perfil: sinc)
+    assert cli.main(['ciclo', 'loja']) == 0
+    assert sinc.chamadas == [(False, True)]
+    assert capsys.readouterr().out.splitlines()[0] == (
+        'Conferência diária (12:00): este ciclo roda completo, relendo toda a origem.')
 
 
 def test_ciclo_em_andamento_sai_com_4(perfis, tmp_path, monkeypatch, capsys):

@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from concurrent.futures import FIRST_COMPLETED, Executor, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, time as hora, timedelta
 from pathlib import Path
 
 from .ciclo import Resultado, sincronizar_entidade
@@ -203,13 +203,32 @@ def carregar_perfil(nome: str, raiz: Path | None = None) -> Perfil:
     return Perfil(**dados)
 
 
+def _hora_conferencia(texto: str) -> hora:
+    try:
+        return hora.fromisoformat(texto)
+    except (TypeError, ValueError):
+        raise ValueError(f'Perfil com conferencia_diaria inválida: "{texto}". Use a hora do dia, ex.: "12:00".')             from None
+
+
+def conferencia_devida(ultimo: datetime | None, agora: datetime, conferencia: hora) -> bool:
+    """O primeiro ciclo depois da hora da conferência de cada dia roda completo: devida se o último completo sem
+    erro é anterior à última vez que o relógio passou por essa hora (hoje, ou ontem se ainda não deu a hora)."""
+    limite = datetime.combine(agora.date(), conferencia)
+    if agora < limite:
+        limite -= timedelta(days=1)
+    return ultimo is None or ultimo < limite
+
+
 class Sincronizador:
     """Entrada única de um perfil: um ciclo por vez, pool e estado reaproveitados entre ciclos."""
 
     def __init__(self, perfil: Perfil, raiz_presets: Path | None = None, max_threads: int = 4, *,
                  raiz: Path | None = None, preset: Preset | None = None, origem: OrigemDbf | None = None,
-                 abrir_sessao: Callable[[], Sessao] | None = None):
+                 abrir_sessao: Callable[[], Sessao] | None = None, relogio: Callable[[], datetime] = datetime.now):
         self.perfil = perfil
+        self._conferencia = _hora_conferencia(perfil.conferencia_diaria)
+        self._relogio = relogio
+        self.ultimo_completo = False  # o último `ciclo` rodou como completo (pedido ou pela conferência diária)
         pasta = pasta_perfil(perfil.nome, raiz)
         pasta.mkdir(parents=True, exist_ok=True)
         raiz_presets = raiz_presets or PROJETO / 'presets'
@@ -243,12 +262,24 @@ class Sincronizador:
         finally:
             self._trava.release()
 
+    def conferencia_devida(self) -> bool:
+        """O próximo ciclo roda completo pela conferência diária (`Perfil.conferencia_diaria`)."""
+        return conferencia_devida(self.estado.ultimo_completo(), self._relogio(), self._conferencia)
+
     def ciclo(self, simular: bool = False, completa: bool = False,
               ao_terminar: Callable[[Resultado], None] | None = None) -> list[Resultado]:
+        """Roda completo também quando a conferência diária está devida (fica em `ultimo_completo`). Completo sem
+        erro (e não simulado) registra a conferência do dia."""
         with self.exclusivo():
-            return executar_ciclo(self.preset, self.origem, self.abrir_sessao, self.estado, simular=simular,
-                                  completa=completa, max_threads=self._max_threads, ao_terminar=ao_terminar,
-                                  executor=self._executor)
+            inicio = self._relogio()
+            completa = completa or self.conferencia_devida()
+            self.ultimo_completo = completa
+            resultados = executar_ciclo(self.preset, self.origem, self.abrir_sessao, self.estado, simular=simular,
+                                        completa=completa, max_threads=self._max_threads, ao_terminar=ao_terminar,
+                                        executor=self._executor)
+            if completa and not simular and not any(r.erro for r in resultados):
+                self.estado.registrar_completo(inicio)
+            return resultados
 
     def fechar(self) -> None:
         with self._trava:  # espera um ciclo em andamento terminar

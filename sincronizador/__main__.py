@@ -194,6 +194,10 @@ def _ciclo_exclusivo(a, sinc) -> int:
             for linha in linhas_resultado(r):
                 print(linha, flush=True)
 
+        if not completa and sinc.conferencia_devida():
+            print(f'Conferência diária ({sinc.perfil.conferencia_diaria}): este ciclo roda completo, '
+                  'relendo toda a origem.')
+            completa = True
         inicio = time.perf_counter()
         resultados = sinc.ciclo(simular=a.simular, completa=completa, ao_terminar=ao_terminar)
         print(linha_total(resultados, time.perf_counter() - inicio, a.simular))

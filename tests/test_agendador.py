@@ -1,6 +1,7 @@
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,13 +30,14 @@ class Sessao:
 @pytest.fixture
 def falso(monkeypatch):
     """Troca sincronizar_entidade por uma função que registra início/fim e pode dormir ou falhar."""
-    reg = SimpleNamespace(eventos=[], inicios=[], fins=[], ciclos=[], dorme=0.0, erra=set(), trava=threading.Lock(), abertas=[])
+    reg = SimpleNamespace(eventos=[], inicios=[], fins=[], ciclos=[], completas=[], dorme=0.0, erra=set(), trava=threading.Lock(), abertas=[])
 
     def fake(preset, nome, origem, sessao, estado, simular=False, completa=False, margem_s=120, ciclo=None):
         with reg.trava:
             reg.inicios.append(nome)
             reg.eventos.append(('ini', nome))
             reg.ciclos.append(ciclo)
+            reg.completas.append(completa)
         time.sleep(reg.dorme)
         with reg.trava:
             reg.fins.append(nome)
@@ -261,3 +263,45 @@ def test_trava_vale_entre_processos(tmp_path, falso):
         assert r.stdout.strip() == 'False', r.stderr[-500:]
     finally:
         s.fechar()
+
+
+def test_conferencia_diaria_roda_um_ciclo_completo_por_dia_depois_da_hora(tmp_path, falso):
+    """Perfil.conferencia_diaria '12:00': o primeiro ciclo depois das 12:00 de cada dia roda como completo; os
+    outros, não. Só conta o completo que terminou sem erro (o que falhou é tentado de novo no ciclo seguinte)."""
+    agora = [datetime(2026, 12, 4, 11, 0)]
+    s = _sinc(tmp_path, falso, relogio=lambda: agora[0])
+    try:
+        def rodou_completo():
+            falso.completas.clear()
+            s.ciclo()
+            assert len(set(falso.completas)) == 1
+            return s.ultimo_completo, falso.completas[0]
+
+        assert rodou_completo() == (True, True)  # perfil novo: nunca houve completo
+        assert rodou_completo() == (False, False)
+        agora[0] = datetime(2026, 12, 4, 12, 5)
+        falso.erra = {'b'}
+        assert rodou_completo() == (True, True)
+        falso.erra = set()
+        assert rodou_completo() == (True, True)  # o completo de antes falhou: de novo
+        assert rodou_completo() == (False, False)
+        agora[0] = datetime(2026, 12, 5, 11, 59)
+        assert rodou_completo() == (False, False)  # ainda não é a hora de hoje
+        agora[0] = datetime(2026, 12, 5, 12, 0)
+        assert rodou_completo() == (True, True)
+        agora[0] = datetime(2026, 12, 5, 13, 0)
+        s.ciclo(completa=True)  # pedido: vale como a conferência
+        assert s.ultimo_completo is True
+        assert rodou_completo() == (False, False)
+        s.ciclo(simular=True, completa=True)  # simulação não conta
+        agora[0] = datetime(2026, 12, 8, 9, 0)  # fim de semana sem ciclo: o das 12:00 de ontem passou
+        assert rodou_completo() == (True, True)
+    finally:
+        s.fechar()
+
+
+def test_conferencia_diaria_invalida(tmp_path, falso):
+    p = _perfil(tmp_path)
+    p.conferencia_diaria = '25h'
+    with pytest.raises(ValueError, match='conferencia_diaria'):
+        Sincronizador(p, raiz=tmp_path, preset=preset_falso(a=[]), origem=None, abrir_sessao=falso.abrir)

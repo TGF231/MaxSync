@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ident(tipo TEXT NOT NULL, chave TEXT NOT NULL, id INT
 CREATE TABLE IF NOT EXISTS proprio(lista TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(lista, item));
 CREATE TABLE IF NOT EXISTS historico(seq INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL,
     ciclo TEXT, tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT, ent TEXT);
+CREATE TABLE IF NOT EXISTS completo(id INTEGER PRIMARY KEY CHECK(id = 1), quando TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gravando(ent TEXT PRIMARY KEY, quando TEXT NOT NULL, tipos TEXT NOT NULL DEFAULT '[]');
 """
 
@@ -210,6 +211,14 @@ class Estado:
     # escrita
     def novo_lote(self, ent: str) -> Lote:
         return Lote(ent)
+
+    # conferência diária: quando terminou, sem erro, o último ciclo completo
+    def ultimo_completo(self) -> datetime | None:
+        r = self._con().execute('SELECT quando FROM completo WHERE id=1').fetchone()
+        return datetime.fromisoformat(r[0]) if r else None
+
+    def registrar_completo(self, quando: datetime) -> None:
+        self._con().execute('INSERT OR REPLACE INTO completo VALUES(1,?)', (quando.isoformat(timespec='seconds'),))
 
     # ciclo interrompido: marca antes do commit do destino, limpa no `aplicar`
     def marcar_gravando(self, ent: str, tipos: set[str] | frozenset = frozenset()) -> None:
