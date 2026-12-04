@@ -298,3 +298,22 @@ def test_lista_em_bloco_da_o_mesmo_resultado(tmp_path, monkeypatch):
     assert resultados['em_bloco'][:-1] == tuple(iguais)
     assert leituras == [(BARRAS, {'ID_PRODUTO': 1}), (BARRAS, {'ID_PRODUTO': 2})]
     assert resultados['em_bloco'][-1] == [(BARRAS, None)]
+
+
+def test_produto_criado_durante_o_ciclo_tem_a_lista_no_ciclo_seguinte(amb):
+    """O produto 2 entra no Autosys depois de `produtos` ler e antes de `codigos` ler: a lista dele não é
+    sincronizada neste ciclo, mas também não vai para o espelho nem passa a marca d'água: entra no próximo."""
+    amb.gravar([_reg(1, '789A'), _reg(3, '789D', dt='20261201110000')])
+    assert amb.ciclo('produtos').erro is None
+    amb.gravar([_reg(1, '789A'), _reg(2, '789C', dt='20261201120000'), _reg(3, '789E', dt='20261201130000')])
+    r = amb.ciclo('codigos', margem_s=0)
+    assert r.avisos == ['Dono 2 de codigos sem cadastro no UpSystem: lista não sincronizada']
+    assert r.inseridos == 2  # 789A e 789E
+    assert (2,) not in amb.estado.espelho('codigos')
+    assert amb.estado.marca('codigos') == '20261201120000'  # não passa do 2, que ficou para o próximo ciclo
+    assert amb.ciclo('produtos', margem_s=0).inseridos == 1
+    r = amb.ciclo('codigos', margem_s=0)  # o PRODUTOS.DBF não mudou: lido de novo por causa do adiado
+    assert r.erro is None and r.avisos == [] and r.inseridos == 1
+    assert amb.codigos() == [(1, '789A', 'S'), (2, '789C', 'S'), (3, '789E', 'S')]
+    assert amb.estado.marca('codigos') == '20261201130000'
+    assert amb.ciclo('codigos', margem_s=0).lidos == 0  # nada mais adiado: a assinatura vale de novo

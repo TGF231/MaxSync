@@ -28,6 +28,7 @@ def amb(tmp_path):
     (tmp_path / 'dbf').mkdir()
 
     class Amb:
+        regras = preset.regras
         origem = OrigemDbf(tmp_path / 'dbf')
         estado = Estado(tmp_path / 'estado.db')
         sessao = SessaoMemoria(chaves=CHAVES)
@@ -148,3 +149,40 @@ def test_estoque_minimo_com_casas_arredonda(amb):
     r = amb.ciclo()
     assert r.erro is None
     assert [amb.produtos()[i]['PRD_ESTOQUE_MINIMO'] for i in (1, 2)] == [3, 1]
+
+
+def test_produto_que_falha_ao_montar_fica_para_o_proximo_ciclo(amb, monkeypatch):
+    regras = amb.regras
+    original = regras._linha_produto
+
+    def linha(ctx, p, dono, codigo, *a, **k):
+        if codigo == '2':
+            raise ValueError('NCM inválido')
+        return original(ctx, p, dono, codigo, *a, **k)
+    monkeypatch.setattr(regras, '_linha_produto', linha)
+    amb.gravar([{'CODIGO': 1}, {'CODIGO': 2}, {'CODIGO': 3}])
+    r = amb.ciclo()
+    assert r.erro is None and r.avisos == ['Registro 2 ignorado neste ciclo: NCM inválido']
+    assert sorted(amb.produtos()) == [1, 3]
+    assert amb.estado.id_de('produtos', (2,)) is None and (2,) not in amb.estado.espelho('produtos')
+    monkeypatch.setattr(regras, '_linha_produto', original)
+    amb.gravar([{'CODIGO': 1}, {'CODIGO': 2}, {'CODIGO': 3}])
+    r = amb.ciclo()
+    assert r.erro is None and sorted(amb.produtos()) == [1, 2, 3] and amb.estado.id_de('produtos', (2,)) == 2
+
+
+def test_produto_recusado_numa_das_tabelas_sai_inteiro(amb):
+    """O banco recusa a linha de tributo do produto 2: o SAVEPOINT da identidade desfaz também o TB_PRODUTO dele;
+    os outros produtos ficam."""
+    amb.sessao.recusar_em = lambda op, tabela, dados: tabela == 'TB_PRODUTO_TRIBUTO' and dados['PRDT_PRODUTO'] == 2
+    amb.gravar([{'CODIGO': 1}, {'CODIGO': 2}, {'CODIGO': 3}])
+    r = amb.ciclo()
+    assert r.erro is None
+    assert r.avisos == ['Registro 2 ignorado neste ciclo: TB_PRODUTO_TRIBUTO recusou o registro (simulado)']
+    assert sorted(amb.produtos()) == [1, 3]
+    assert sorted(l['PRDE_PRODUTO'] for l in amb.sessao.tabelas['TB_PRODUTO_ESTOQUE']) == [1, 3]
+    assert r.inseridos == 6 and amb.estado.id_de('produtos', (2,)) is None
+    amb.sessao.recusar_em = None
+    amb.gravar([{'CODIGO': 1}, {'CODIGO': 2}, {'CODIGO': 3}])
+    r = amb.ciclo()
+    assert r.erro is None and r.inseridos == 3 and sorted(amb.produtos()) == [1, 2, 3]

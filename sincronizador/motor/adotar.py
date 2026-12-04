@@ -7,6 +7,9 @@ próprios nesse ciclo (não há o que adotar nas listas).
 
 Identidade reclamada por mais de um ID: fica o menor, com aviso. Tipo que o estado já tem: só se as identidades
 forem exatamente as mesmas (adotar de novo não muda nada); senão `ValueError`, sem ligar nada.
+
+Modo mescla (`mesclar=True`, usado na recuperação de ciclo interrompido): acrescenta ao estado as identidades que
+ele ainda não tem; chave que o estado liga a outro ID é conflito, com aviso, e fica a do estado.
 """
 from .destino import Sessao
 from .estado import Estado
@@ -19,8 +22,10 @@ def _texto_chave(chave: tuple) -> str:
 
 
 def adotar(preset: Preset, origem: OrigemDbf, sessao: Sessao, estado: Estado,
-           avisos: list[str] | None = None) -> dict[str, int]:
-    """Quantas identidades por tipo o banco tem (as mesmas numa segunda vez, que não liga nada novo)."""
+           avisos: list[str] | None = None, mesclar: bool = False, tipos: set[str] | None = None) -> dict[str, int]:
+    """Quantas identidades por tipo o banco tem (as mesmas numa segunda vez, que não liga nada novo).
+
+    `tipos` limita aos tipos de identidade dados (a recuperação: os da entidade interrompida)."""
     regras = preset.regras
     if not hasattr(regras, 'identificar'):
         raise NotImplementedError(f'O preset "{preset.nome}" não sabe identificar um banco já migrado '
@@ -28,6 +33,8 @@ def adotar(preset: Preset, origem: OrigemDbf, sessao: Sessao, estado: Estado,
     avisos = [] if avisos is None else avisos
     reclamados: dict[str, dict[tuple, set[int]]] = {}
     for tipo, chave, id_ in regras.identificar(sessao, origem, preset.parametros, avisos):
+        if tipos is not None and tipo not in tipos:
+            continue
         reclamados.setdefault(tipo, {}).setdefault(tuple(chave), set()).add(int(id_))
 
     por_tipo: dict[str, dict[tuple, int]] = {}
@@ -43,7 +50,15 @@ def adotar(preset: Preset, origem: OrigemDbf, sessao: Sessao, estado: Estado,
     novos: dict[str, dict[tuple, int]] = {}
     for tipo, ids in por_tipo.items():
         atuais = estado.ids(tipo)
-        if not atuais:
+        if mesclar:
+            novos[tipo] = {}
+            for chave, id_ in ids.items():
+                if chave not in atuais:
+                    novos[tipo][chave] = id_
+                elif atuais[chave] != id_:
+                    avisos.append(f'{tipo} {_texto_chave(chave)}: o banco está no ID {id_}, mas o estado já o liga '
+                                  f'ao {atuais[chave]}; mantido o do estado')
+        elif not atuais:
             novos[tipo] = ids
         elif atuais != ids:
             raise ValueError(f'O estado já tem {len(atuais)} identidades de {tipo}, diferentes das deste banco '
@@ -55,4 +70,6 @@ def adotar(preset: Preset, origem: OrigemDbf, sessao: Sessao, estado: Estado,
             for chave, id_ in ids.items():
                 lote.ligar_id(tipo, chave, id_)
         estado.aplicar(lote)
+    if mesclar:  # quantas o estado ganhou (a recuperação avisa)
+        return {tipo: len(novos.get(tipo, {})) for tipo in por_tipo}
     return {tipo: len(ids) for tipo, ids in por_tipo.items()}

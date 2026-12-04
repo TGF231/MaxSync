@@ -75,6 +75,17 @@ _CALCULADOS = SimpleNamespace(pmar_empresa=pmar_empresa, pmar_descricao=_descric
 
 
 # ---------------------------------------------------------------- linhas desejadas
+def _montar(ctx, saida: dict, identidade: tuple, montar) -> None:
+    """`saida[identidade] = montar()`; erro de uma identidade só (dado da origem, regra) a deixa de fora deste ciclo
+    com aviso (`ctx.pular`), sem derrubar a entidade."""
+    try:
+        saida[identidade] = montar()
+    except Exception as exc:
+        if not contexto.isolavel(exc):
+            raise
+        ctx.pular(identidade, exc)
+
+
 def _unidades(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     """Sigla em maiúsculas (vazia fica de fora); descrição = DESCRICAO ou a sigla. Sigla repetida: a primeira."""
     saida: dict[tuple, dict] = {}
@@ -82,6 +93,7 @@ def _unidades(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
         sigla = (u['SIMBOLO'] or '').upper()
         if chave not in alterados or not sigla or (sigla,) in saida:
             continue
+        ctx.origem_de((sigla,), chave)
         saida[(sigla,)] = {'UN_SIGLA': sigla, 'UN_DESCRICAO': u['DESCRICAO'] or sigla}
     return saida
 
@@ -90,6 +102,9 @@ def _enderecos(ctx, alterados: set[tuple], parametros: dict) -> dict[tuple, dict
     """Textos distintos e não vazios de LOCALIZA dos produtos alterados (todos, quando não há estado)."""
     espelho = ctx.espelho('enderecos')
     textos = sorted({espelho[k]['LOCALIZA'] for k in alterados if k in espelho and espelho[k].get('LOCALIZA')})
+    for k in alterados:
+        if k in espelho and espelho[k].get('LOCALIZA'):
+            ctx.origem_de((espelho[k]['LOCALIZA'],), k)
     return {(t,): {'END_LOCAL': parametros['local'], 'END_DESCRICAO': t, 'END_MONTAR_DESCRICAO': 'N',
                    'END_STATUS': 'A'} for t in textos}
 
@@ -248,39 +263,42 @@ def _fornecedores(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     empresa, hoje = ctx.parametros['empresa'], _hoje()
     saida: dict[tuple, dict] = {}
     for chave in sorted(k for k in regs if k in alterados):
-        f = regs[chave]
-        doc = digitos(f['CNPJ'])
-        contato = ' - '.join(x for x in (f['NOME_VEN'], f['TEL_VEN']) if x)
-        extras = [f"Código Autosys: {f['CODIGO']}"]
-        extras += [f'{rot}: {"Sim" if f[k] else "Não"}' for k, rot in (('CRED_ICMS', 'Crédito ICMS'),
-                                                                      ('FORPROPRIO', 'Fornecedor próprio'))
-                   if f[k] is not None]
-        extras.append(f"Tipo IE Autosys: {f['TIPO_IE']}")
-        extras += cidade_texto(ctx, f)
-        campos = dict(campos_pessoa(ctx, f, f"fornecedor {f['CODIGO']}", 'J' if len(doc) == 14 else 'F', doc,
-                                    f['INSCRICAO']),
-                      PES_RSOCIAL_NOME=f['RAZAOSOC'] or f['NOME'], PES_FANTASIA_APELIDO=f['NOME'] or None,
-                      PES_CONTATO=contato or None, PES_DT_CADASTRO=hoje, PES_STATUS='A')
-        pid = ctx.id_conhecido('fornecedores', chave)
-        if pid is None:
-            pid = _pessoa_de_cliente(ctx, doc)
-            if pid is not None:
-                ctx.ligar('fornecedores', chave, pid)
-                ctx.ligar('fornecedores_unidos', chave, pid)
-            else:
-                achado = _pessoa_a_mao(ctx, doc, campos['PES_RSOCIAL_NOME'])
-                if achado is not None:
-                    pid = _ligar_a_mao(ctx, 'fornecedores', f"fornecedor {f['CODIGO']}", chave, achado)
-        if ctx.id_conhecido('fornecedores_unidos', chave) is not None:
-            pessoa = dict(_so_vazios(campos, pessoas.get(pid, {})), PES_FORNECEDOR='S')
-        else:
-            pessoa = nova_pessoa(ctx, dict(campos, PES_FORNECEDOR='S', PES_CODIGO_INTERNO=str(f['CODIGO'])))
-            if pid is not None and pid in ctx.ids_ligados('clientes'):
-                pessoa = {c: v for c, v in pessoa.items() if v not in (None, '')}
-        saida[chave] = {'TB_PESSOA': pessoa,
-                        'TB_FORNECEDOR': {'FOR_EMPRESA': empresa, 'FOR_DT_CADASTRO': hoje,
-                                          'FOR_OBSERVACAO': '\n'.join(([f['OBS']] if f['OBS'] else []) + extras)}}
+        _montar(ctx, saida, chave, lambda: _fornecedor(ctx, regs[chave], chave, pessoas, empresa, hoje))
     return saida
+
+
+def _fornecedor(ctx, f: dict, chave: tuple, pessoas: dict, empresa, hoje) -> dict:
+    doc = digitos(f['CNPJ'])
+    contato = ' - '.join(x for x in (f['NOME_VEN'], f['TEL_VEN']) if x)
+    extras = [f"Código Autosys: {f['CODIGO']}"]
+    extras += [f'{rot}: {"Sim" if f[k] else "Não"}' for k, rot in (('CRED_ICMS', 'Crédito ICMS'),
+                                                                  ('FORPROPRIO', 'Fornecedor próprio'))
+               if f[k] is not None]
+    extras.append(f"Tipo IE Autosys: {f['TIPO_IE']}")
+    extras += cidade_texto(ctx, f)
+    campos = dict(campos_pessoa(ctx, f, f"fornecedor {f['CODIGO']}", 'J' if len(doc) == 14 else 'F', doc,
+                                f['INSCRICAO']),
+                  PES_RSOCIAL_NOME=f['RAZAOSOC'] or f['NOME'], PES_FANTASIA_APELIDO=f['NOME'] or None,
+                  PES_CONTATO=contato or None, PES_DT_CADASTRO=hoje, PES_STATUS='A')
+    pid = ctx.id_conhecido('fornecedores', chave)
+    if pid is None:
+        pid = _pessoa_de_cliente(ctx, doc)
+        if pid is not None:
+            ctx.ligar('fornecedores', chave, pid)
+            ctx.ligar('fornecedores_unidos', chave, pid)
+        else:
+            achado = _pessoa_a_mao(ctx, doc, campos['PES_RSOCIAL_NOME'])
+            if achado is not None:
+                pid = _ligar_a_mao(ctx, 'fornecedores', f"fornecedor {f['CODIGO']}", chave, achado)
+    if ctx.id_conhecido('fornecedores_unidos', chave) is not None:
+        pessoa = dict(_so_vazios(campos, pessoas.get(pid, {})), PES_FORNECEDOR='S')
+    else:
+        pessoa = nova_pessoa(ctx, dict(campos, PES_FORNECEDOR='S', PES_CODIGO_INTERNO=str(f['CODIGO'])))
+        if pid is not None and pid in ctx.ids_ligados('clientes'):
+            pessoa = {c: v for c, v in pessoa.items() if v not in (None, '')}
+    return {'TB_PESSOA': pessoa,
+            'TB_FORNECEDOR': {'FOR_EMPRESA': empresa, 'FOR_DT_CADASTRO': hoje,
+                              'FOR_OBSERVACAO': '\n'.join(([f['OBS']] if f['OBS'] else []) + extras)}}
 
 
 # ---------------------------------------------------------------- clientes
@@ -813,13 +831,15 @@ def _produtos(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
 
     saida: dict[tuple, dict] = {}
     for k in autosys:
-        saida[k] = _linha_produto(ctx, espelho[k], produto(k), str(k[0]), internos,
-                                  ctx.id_conhecido('produtos', k) is None, f'produto {k[0]}')
+        _montar(ctx, saida, k, lambda k=k: _linha_produto(
+            ctx, espelho[k], produto(k), str(k[0]), internos,
+            ctx.id_conhecido('produtos', k) is None, f'produto {k[0]}'))
     for n in novos:
         if n['IDENT'] in entram or n['IDENT'] in recodificados:
-            saida[n['IDENT']] = _linha_produto(ctx, n, produto(n['IDENT']), codigos[n['IDENT']], internos,
-                                               ctx.id_conhecido('produtos', n['IDENT']) is None,
-                                               f"suplente {n['IDENT'][1]} do produto {n['SUPLENTE_DE']}")
+            _montar(ctx, saida, n['IDENT'], lambda n=n: _linha_produto(
+                ctx, n, produto(n['IDENT']), codigos[n['IDENT']], internos,
+                ctx.id_conhecido('produtos', n['IDENT']) is None,
+                f"suplente {n['IDENT'][1]} do produto {n['SUPLENTE_DE']}"))
     return saida
 
 
@@ -904,23 +924,25 @@ def _localizacao(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     linha = {'PEND_VARIACAO': 0, 'PEND_PRINCIPAL': 'S', 'PEND_EMPRESA': par['empresa']}
     saida: dict[tuple, dict] = {}
 
-    def incluir(ident: tuple, p: dict) -> None:
+    def incluir(ident: tuple, p: dict, origem: tuple) -> None:
+        ctx.origem_de(ident, origem)
         if not p['LOCALIZA']:
             saida[ident] = {}
             return
         end = ctx.id_conhecido('enderecos', (p['LOCALIZA'],))
-        if end is None:
+        if end is None:  # o endereço ainda vem: o registro fica para o próximo ciclo
             ctx.aviso(f"produto {ident[-1]}: endereço '{p['LOCALIZA']}' sem cadastro no UpSystem; localização "
-                      'não sincronizada')
+                      'não sincronizada; fica para o próximo ciclo')
+            ctx.adiar(origem)
             return
         saida[ident] = {(end,): dict(linha)}
 
     for k, p in agora.items():
         if k in alterados:
-            incluir(k, p)
+            incluir(k, p, k)
     for n in novos:
         if (n['SUPLENTE_DE'],) in alterados or antes.get(n['IDENT']) != n['SUPLENTE_DE']:
-            incluir(n['IDENT'], n)
+            incluir(n['IDENT'], n, (n['SUPLENTE_DE'],))
     # o item novo só é o principal se o produto não tiver outro principal que fica (PEND_PRINCIPAL é só na inclusão)
     ids = {k: ctx.id_conhecido('produtos', k) for k, itens in saida.items() if itens}
     com_principal = _com_principal_do_usuario(ctx, [i for i in ids.values() if i is not None])
@@ -956,7 +978,10 @@ def _similares(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     da tela de similares do UpSystem estoura). Donos afetados: todo produto de um grupo (de antes ou de agora) que
     tem um produto alterado, e os alterados — o antigo primeiro sem grupo fica sem linhas."""
     par = ctx.parametros
-    _, grupos = _novos_suplentes(ctx.espelho('similares'), par)
+    novos, grupos = _novos_suplentes(ctx.espelho('similares'), par)
+    origem = {n['IDENT']: (n['SUPLENTE_DE'],) for n in novos}  # o suplente vem do registro que o cita
+    for ident, chave in origem.items():
+        ctx.origem_de(ident, chave)
     _, grupos_antes = _novos_suplentes(ctx.espelho_anterior('similares'), par)
     afetados = set(alterados)
     for g in grupos_antes + grupos:
@@ -969,8 +994,10 @@ def _similares(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
         itens = {}
         for o in outros:
             oid = ctx.id_conhecido('produtos', o)
-            if oid is None:
-                ctx.aviso(f'similar {_rotulo(o)} do produto {_rotulo(raiz)} sem cadastro no UpSystem; não ligado')
+            if oid is None:  # o similar ainda vem: os dois registros ficam para o próximo ciclo
+                ctx.aviso(f'similar {_rotulo(o)} do produto {_rotulo(raiz)} sem cadastro no UpSystem; não ligado; '
+                          'fica para o próximo ciclo')
+                ctx.adiar(origem.get(raiz, raiz), origem.get(o, o))
                 continue
             itens[(oid,)] = {}
         saida[raiz] = itens
@@ -981,6 +1008,19 @@ def _similares(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
 
 def _rotulo(ident: tuple) -> str:
     return f'{ident[1]} (suplente)' if ident[0] == 'S' else str(ident[0])
+
+
+def _codigos_na_origem(ctx, tabela: str) -> set:
+    """Códigos que existem na tabela da origem (lida uma vez por ciclo, só quando um PROD_XML precisa): um registro
+    cujo fornecedor ou produto ainda não chegou ao UpSystem fica para o próximo ciclo, em vez de ser descartado."""
+    if tabela not in ctx.cache.setdefault('codigos_origem', {}):
+        try:
+            codigos = {r['CODIGO'] for r in ctx.origem.ler(tabela, campos=['CODIGO'])}
+        except (OSError, KeyError):
+            codigos = set()
+        ctx.cache['codigos_origem'][tabela] = codigos
+    return ctx.cache['codigos_origem'][tabela]
+
 
 
 def _codigos_fornecedor(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
@@ -997,6 +1037,7 @@ def _codigos_fornecedor(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
     for k, x in agora.items():
         if k not in alterados and x['PROD_SIST'] not in donos:
             continue
+        ctx.origem_de((x['PROD_SIST'],), k)  # dono sem ID no UpSystem: os registros dele ficam para depois
         chave = (x['FORNECEDOR'], x['PROD_FORN'], x['PROD_SIST'])
         if chave in feitos:
             continue
@@ -1006,15 +1047,28 @@ def _codigos_fornecedor(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
             continue
         p = produtos.get((x['PROD_SIST'],))
         emitente = ctx.id_conhecido('fornecedores', (x['FORNECEDOR'],)) if x['FORNECEDOR'] else None
+        if emitente is None and x['FORNECEDOR'] and x['FORNECEDOR'] in _codigos_na_origem(ctx, 'FORNECED'):
+            if k in alterados:
+                ctx.aviso(f'PROD_XML {x["CODIGO"]}: fornecedor {x["FORNECEDOR"]} ainda sem cadastro no UpSystem; '
+                          'fica para o próximo ciclo')
+            ctx.adiar(k)
+            continue
+        if p is None and x['PROD_SIST'] and x['PROD_SIST'] in _codigos_na_origem(ctx, 'ESTOQUE'):
+            if k in alterados:
+                ctx.aviso(f'PROD_XML {x["CODIGO"]}: produto {x["PROD_SIST"]} ainda sem cadastro no UpSystem; '
+                          'fica para o próximo ciclo')
+            ctx.adiar(k)
+            continue
         if p is None or emitente is None or not x['PROD_FORN']:
-            ctx.aviso(f'PROD_XML {x["CODIGO"]}: fornecedor {x["FORNECEDOR"]} / produto {x["PROD_SIST"]} '
-                      f'/ código "{x["PROD_FORN"]}" sem correspondente; não migrado')
+            if k in alterados:
+                ctx.aviso(f'PROD_XML {x["CODIGO"]}: fornecedor {x["FORNECEDOR"]} / produto {x["PROD_SIST"]} '
+                          f'/ código "{x["PROD_FORN"]}" sem correspondente; não migrado')
             continue
         un = p['UNIDADE'].upper()
         saida.setdefault((x['PROD_SIST'],), {})[(emitente, x['PROD_FORN'], un)] = {'PXI_EMPRESA': empresa,
                                                                                    'PXI_UN': un}
-    for d in donos:
-        if d is not None:
+    for d in donos:  # dono que não está no espelho nem tem ID: não há lista a acertar (o registro já avisou)
+        if d is not None and ((d,) in produtos or ctx.id_conhecido('produtos', (d,)) is not None):
             saida.setdefault((d,), {})
     return saida
 

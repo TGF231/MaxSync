@@ -1,5 +1,7 @@
 """Contexto entregue às regras do preset durante o ciclo de uma entidade."""
-from .destino import Sessao
+import sqlite3
+
+from .destino import ConflitoDeTrava, RegistroRecusado, Sessao
 from .estado import Estado, Lote
 from .origem.dbf import OrigemDbf
 from .valores import canonico
@@ -7,6 +9,20 @@ from .valores import canonico
 # Acima deste número de identidades num ciclo, cada tabela do destino é lida uma vez só e consultada em
 # memória (em vez de uma leitura por identidade); o resultado é o mesmo.
 LIMITE_EM_BLOCO = 500
+
+
+def isolavel(exc: BaseException) -> bool:
+    """Erro de uma identidade só (dado da origem, regra do preset, registro recusado pelo banco), que a deixa de fora
+    do ciclo, com aviso; o resto (conexão, trava, disco, estado local) derruba a entidade."""
+    if isinstance(exc, RegistroRecusado):
+        return True
+    if not isinstance(exc, Exception) or isinstance(exc, (ConflitoDeTrava, OSError, sqlite3.Error, MemoryError)):
+        return False
+    return type(exc).__module__.split('.')[0] != 'firebird'  # erro do driver que não virou RegistroRecusado
+
+
+def texto_chave(chave: tuple) -> str:
+    return str(chave[0]) if len(chave) == 1 else ' / '.join(str(v) for v in chave)
 
 
 def sugerido_da_chave(chave: tuple) -> int | None:
@@ -17,8 +33,10 @@ def sugerido_da_chave(chave: tuple) -> int | None:
 
 class Contexto:
     def __init__(self, origem: OrigemDbf, sessao: Sessao, parametros: dict, estado: Estado, lote: Lote,
-                 ent_nome: str, registros: dict[tuple, dict], lidos: dict[tuple, dict]):
-        """`registros`: registros da entidade lidos neste ciclo; `lidos`: seus valores de `campos_lidos`."""
+                 ent_nome: str, registros: dict[tuple, dict], lidos: dict[tuple, dict],
+                 sumidos: set[tuple] = frozenset()):
+        """`registros`: registros da entidade lidos neste ciclo; `lidos`: seus valores de `campos_lidos`;
+        `sumidos`: chaves do espelho que a leitura completa não achou mais na origem."""
         self.origem = origem
         self.sessao = sessao
         self.parametros = parametros
@@ -29,6 +47,9 @@ class Contexto:
         self._ent_nome = ent_nome
         self._registros = registros
         self._lidos = lidos
+        self._sumidos = set(sumidos)
+        self.adiados: set[tuple] = set()  # chaves de origem que ficam para o próximo ciclo
+        self._origens: dict[tuple, set[tuple]] = {}  # identidade -> chaves de origem de que ela vem
         self._espelhos: dict[str, dict[tuple, dict]] = {}
         self._dados: dict[tuple[str, tuple], int] = {}  # (tipo, chave) -> id dado neste ciclo
         self._ligados: dict[tuple[str, tuple], int] = {}  # (tipo, chave) -> id existente ligado neste ciclo
@@ -52,6 +73,8 @@ class Contexto:
         if ent_nome not in self._espelhos:
             esp = self._estado.espelho(ent_nome)
             if ent_nome == self._ent_nome:
+                for chave in self._sumidos:
+                    esp.pop(chave, None)
                 esp.update(self._lidos)
             self._espelhos[ent_nome] = esp
         return self._espelhos[ent_nome]
@@ -193,3 +216,30 @@ class Contexto:
 
     def aviso(self, texto: str) -> None:
         self.avisos.append(texto)
+
+    # ---------------------------------------------------------------- o que fica para o próximo ciclo
+    def adiar(self, *chaves: tuple) -> None:
+        """Registros da origem (chaves da entidade em sincronização) que ficam para o próximo ciclo: não vão para o
+        espelho e a marca d'água não passa deles. Ex.: o dono, ou um item que ele cita, ainda sem ID no UpSystem."""
+        self.adiados.update(chaves)
+
+    def origem_de(self, identidade: tuple, *chaves: tuple) -> None:
+        """Chaves de origem de uma identidade que não é ela mesma uma chave da origem (o suplente vem do produto que
+        o cita; o dono de PROD_XML vem dos registros dele): `pular` adia essas chaves."""
+        self._origens.setdefault(identidade, set()).update(chaves)
+
+    def origens(self, identidade: tuple) -> set[tuple]:
+        """Chaves de origem registradas por `origem_de` (vazio se não houver)."""
+        return set(self._origens.get(identidade, ()))
+
+    def pular(self, identidade: tuple, motivo) -> None:
+        """A identidade fica de fora deste ciclo: aviso com a chave e o motivo, as chaves de origem dela adiadas e os
+        IDs dados ou ligados a ela neste ciclo desfeitos (para que o próximo ciclo a inclua de novo)."""
+        texto = str(motivo).strip().splitlines()[0] if str(motivo).strip() else type(motivo).__name__
+        self.aviso(f'Registro {texto_chave(identidade)} ignorado neste ciclo: {texto}')
+        self.adiar(*self._origens.get(identidade, {identidade}))
+        for (tipo, chave) in [*self._dados, *self._ligados]:
+            if chave == identidade and (tipo == self._ent_nome or tipo.startswith(self._ent_nome + '_')):
+                self._dados.pop((tipo, chave), None)
+                self._ligados.pop((tipo, chave), None)
+                self._lote.desligar_id(tipo, chave)

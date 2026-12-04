@@ -73,6 +73,25 @@ def _produto(pid, codigo, ref=None, obs=None, empresa=1, grupo=None):
             'PRD_OBSERVACAO': obs, 'PRD_GRUPO': grupo}
 
 
+def test_mesclar_acrescenta_o_que_falta_e_preserva_o_conflito(amb):
+    """Recuperação de ciclo interrompido: o que o estado não tem é religado; chave que ele já liga a outro ID
+    fica com o do estado, com aviso (o modo normal recusaria tudo com ValueError)."""
+    amb.dbf(estoque=[{'CODIGO': 1}, {'CODIGO': 2}])
+    amb.tabela('TB_PRODUTO', _produto(11, '1'), _produto(12, '2'))
+    lote = amb.estado.novo_lote('teste')
+    lote.ligar_id('produtos', (1,), 99)
+    amb.estado.aplicar(lote)
+
+    contagem = adotar(amb.preset, amb.origem, amb.sessao, amb.estado, amb.avisos, mesclar=True, tipos={'produtos'})
+    assert contagem == {'produtos': 1}
+    assert amb.estado.id_de('produtos', (1,)) == 99  # conflito: fica o do estado
+    assert amb.estado.id_de('produtos', (2,)) == 12  # o que faltava foi religado
+    assert any('mantido o do estado' in a for a in amb.avisos)
+
+    contagem = adotar(amb.preset, amb.origem, amb.sessao, amb.estado, amb.avisos, mesclar=True, tipos={'produtos'})
+    assert contagem == {'produtos': 0}  # idempotente, sem erro
+
+
 def test_produtos_do_autosys_suplentes_e_cadastrados_a_mao(amb):
     """Código numérico que existe no ESTOQUE: (CODIGO,), mesmo com PRD_ID ≠ código (veio pela atualização).
     Marca de suplente na observação: ('S', 1ª parte da referência), qualquer que seja o PRD_CODIGO (pode ser

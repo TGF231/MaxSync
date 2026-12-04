@@ -306,3 +306,75 @@ def test_gancho_mantem_o_codigo_que_nao_cabe_na_referencia(amb):
                             'referência): 100 (produto 101)']
     assert amb.linhas(BARRAS, 'PRDC_PRODUTO', 'PRDC_COD_BARRAS') == [(101, '100')]
     assert amb.produtos()[101]['PRD_REFERENCIA'] == 'R' * 98
+
+
+def test_codigo_por_fornecedor_que_sumiu_da_origem_sai_da_lista(amb):
+    """Leitura completa: o registro de PROD_XML que sumiu sai do espelho e o item que o motor incluiu por ele sai
+    da lista (o cadastro do produto fica)."""
+    amb.ligar_fornecedor(7, 70)
+    xml = [{'CODIGO': 1, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'ABC'},
+           {'CODIGO': 2, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'DEF'}]
+    amb.gravar([{'CODIGO': 100}], xml)
+    amb.sincronizar()
+    assert amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT') == [(100, 'ABC'), (100, 'DEF')]
+    amb.gravar([{'CODIGO': 100}], xml[:1])
+    r = amb.ciclo('codigos_fornecedor', completa=True)
+    assert r.avisos == ['1 registro sumiu da origem'] and r.excluidos == 1
+    assert amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT') == [(100, 'ABC')]
+    assert set(amb.estado.espelho('codigos_fornecedor')) == {(1,)}
+    assert 100 in amb.produtos()
+
+
+def test_codigo_por_fornecedor_com_fornecedor_ainda_sem_cadastro_volta_no_ciclo_seguinte(amb, tmp_path):
+    """Fornecedor que já está no FORNECED.DBF mas ainda não tem cadastro no UpSystem (criado durante o ciclo): o
+    registro de PROD_XML fica para o próximo ciclo (fora do espelho, marca d'água antes dele)."""
+    gravar_dbf(tmp_path / 'dbf' / 'FORNECED.DBF', [('CODIGO', 'N', 5)], [{'CODIGO': 7}, {'CODIGO': 8}])
+    amb.ligar_fornecedor(7, 70)
+    xml = [{'CODIGO': 1, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'ABC', 'DT_UPGRADE': '20261203100000'},
+           {'CODIGO': 2, 'FORNECEDOR': 8, 'PROD_SIST': 100, 'PROD_FORN': 'XYZ', 'DT_UPGRADE': '20261202100000'},
+           {'CODIGO': 3, 'FORNECEDOR': 9, 'PROD_SIST': 100, 'PROD_FORN': 'QQQ', 'DT_UPGRADE': '20261202090000'}]
+    amb.gravar([{'CODIGO': 100}], xml)
+    r = amb.sincronizar()['codigos_fornecedor']
+    assert sorted(r.avisos) == [
+        'PROD_XML 2: fornecedor 8 ainda sem cadastro no UpSystem; fica para o próximo ciclo',
+        'PROD_XML 3: fornecedor 9 / produto 100 / código "QQQ" sem correspondente; não migrado']
+    assert set(amb.estado.espelho('codigos_fornecedor')) == {(1,), (3,)}  # o 9 não existe no Autosys
+    assert amb.estado.marca('codigos_fornecedor') == '20261202100000'
+    amb.ligar_fornecedor(8, 80)
+    r = amb.ciclo('codigos_fornecedor')
+    assert r.inseridos == 1 and r.avisos == []
+    assert amb.linhas(XML, 'PXI_PRODUTO', 'PXI_EMITENTE', 'PXI_COD_PROD_EMIT') == [(100, 70, 'ABC'), (100, 80, 'XYZ')]
+    assert amb.estado.marca('codigos_fornecedor') == '20261203100000'
+
+
+def test_codigo_por_fornecedor_com_produto_ainda_sem_cadastro_volta_no_ciclo_seguinte(amb):
+    """Produto que já está no ESTOQUE.DBF mas ainda não chegou ao UpSystem (criado durante o ciclo, ou pulado pelo
+    ciclo de produtos): o registro de PROD_XML fica para o próximo ciclo, em vez de sair como sem correspondente."""
+    amb.ligar_fornecedor(7, 70)
+    amb.gravar([{'CODIGO': 100}])
+    amb.sincronizar()
+    amb.gravar([{'CODIGO': 100}, {'CODIGO': 200}],
+               [{'CODIGO': 1, 'FORNECEDOR': 7, 'PROD_SIST': 200, 'PROD_FORN': 'ABC', 'DT_UPGRADE': '20261202100000'}])
+    r = amb.ciclo('codigos_fornecedor')
+    assert r.avisos == ['PROD_XML 1: produto 200 ainda sem cadastro no UpSystem; fica para o próximo ciclo']
+    assert (1,) not in amb.estado.espelho('codigos_fornecedor')
+    amb.ciclo('produtos')
+    r = amb.ciclo('codigos_fornecedor')
+    assert r.inseridos == 1 and r.avisos == []
+    assert amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT') == [(200, 'ABC')]
+
+
+def test_codigo_por_fornecedor_com_dono_no_espelho_sem_id_volta_no_ciclo_seguinte(amb):
+    """Produto no espelho mas sem ID (pulado no ciclo de produtos): o dono fica sem lista e os registros de
+    PROD_XML dele ficam para o próximo ciclo."""
+    amb.ligar_fornecedor(7, 70)
+    amb.gravar([{'CODIGO': 100}])
+    amb.sincronizar()
+    lote = amb.estado.novo_lote('produtos')
+    lote.espelhar((200,), amb.estado.espelho('produtos')[(100,)])
+    amb.estado.aplicar(lote)
+    amb.gravar([{'CODIGO': 100}],
+               [{'CODIGO': 1, 'FORNECEDOR': 7, 'PROD_SIST': 200, 'PROD_FORN': 'ABC', 'DT_UPGRADE': '20261202100000'}])
+    r = amb.ciclo('codigos_fornecedor')
+    assert r.avisos == ['Dono 200 de codigos_fornecedor sem cadastro no UpSystem: lista não sincronizada']
+    assert (1,) not in amb.estado.espelho('codigos_fornecedor')

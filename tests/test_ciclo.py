@@ -1,5 +1,6 @@
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -242,11 +243,50 @@ def test_falha_no_estado_depois_do_commit(amb, monkeypatch):
     monkeypatch.setattr(amb.estado, 'aplicar', falhar)
     r = amb.ciclo()
     assert r.erro == ('Destino gravado, mas o estado local não foi atualizado: disco cheio. '
-                      'Rodar com --adotar antes do próximo ciclo.')
+                      'O próximo ciclo religa o que já foi gravado.')
     assert (r.inseridos, r.campos) == (2, 4)
+    assert amb.estado.gravando() == {'marcas': {'marcas'}}  # o próximo ciclo sabe que pode haver registro sem estado
     amb.sessao.rollback()  # o commit já valeu
     assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2]
     assert amb.estado.marca('marcas') is None
+
+
+def test_ciclo_seguinte_religa_o_que_o_destino_ja_tinha(amb, monkeypatch):
+    """Sem ID sugerido (= código), o ciclo depois da falha daria MAX+1 e duplicaria; a recuperação liga as
+    identidades que o banco já tem e só atualiza."""
+    amb.preset = replace(amb.preset, entidades={
+        'marcas': replace(amb.preset.entidades['marcas'], id_sugerido=False)})
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000')])
+    real = amb.estado.aplicar
+
+    def falhar(lote):
+        raise RuntimeError('disco cheio')
+    monkeypatch.setattr(amb.estado, 'aplicar', falhar)
+    assert amb.ciclo().erro is not None
+    monkeypatch.setattr(amb.estado, 'aplicar', real)
+
+    r = amb.ciclo()
+    assert r.erro is None
+    assert r.avisos == ['recuperando ciclo interrompido: 2 identidades religadas']
+    assert (r.inseridos, r.atualizados) == (0, 0)
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2]  # nada duplicado
+    assert amb.estado.id_de('marcas', (1,)) == 1 and amb.estado.id_de('marcas', (2,)) == 2
+    assert amb.estado.gravando() == {}
+
+
+def test_marcador_sem_commit_no_destino_so_e_limpo(amb):
+    """Processo morto entre o marcador e o commit do destino: o banco não tem nada; a recuperação não religa
+    nada, limpa o marcador e o ciclo grava normalmente, sem duplicar."""
+    amb.preset = replace(amb.preset, entidades={
+        'marcas': replace(amb.preset.entidades['marcas'], id_sugerido=False)})
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000')])
+    amb.estado.marcar_gravando('marcas', {'marcas'})
+    r = amb.ciclo()
+    assert r.erro is None and r.avisos == []
+    assert r.inseridos == 2
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2]
+    assert amb.estado.gravando() == {}
+    assert amb.ciclo().inseridos == 0
 
 
 def test_constante_preenche_coluna_da_chave_composta(amb):
@@ -719,3 +759,90 @@ def test_falha_no_desfazer_nao_esconde_o_erro(amb):
     assert r.erro == 'falha simulada em inserir TB_PROD_MARCA (o desfazer também falhou: conexão caiu)'
     assert r.avisos == ['marcas: 1 código repetido na origem (2); vale o último registro']
     assert amb.estado.marca('marcas') is None
+
+
+# ---------------------------------------------------------------- marca d'água no futuro (I5)
+def test_marca_dagua_nao_passa_da_hora_do_inicio_da_leitura(amb):
+    from datetime import datetime
+    amb.gravar([_reg(1, 'ACME', '20991231235959'), _reg(2, 'BETA', '20261203100400'),
+                _reg(3, 'GAMA', '20261203100000')])
+    r = amb.ciclo(relogio=lambda: datetime(2026, 12, 3, 10, 0, 0))
+    assert r.erro is None and r.inseridos == 3
+    assert amb.estado.marca('marcas') == '20261203100000'
+    # o de 4 min no futuro não conta (margem de 5 min); o de 2099, sim
+    assert r.avisos == ['1 registro com data de alteração no futuro — conferir o relógio das estações']
+    # o ciclo seguinte ainda lê o registro novo de 10:02 (a marca não pulou para 2099)
+    amb.gravar([_reg(1, 'ACME', '20991231235959'), _reg(2, 'BETA', '20261203100400'),
+                _reg(3, 'GAMA', '20261203100000'), _reg(4, 'DELTA', '20261203100200')])
+    r = amb.ciclo(margem_s=0, relogio=lambda: datetime(2026, 12, 3, 10, 5, 0))
+    assert r.erro is None and r.inseridos == 1
+    assert amb.estado.marca('marcas') == '20261203100500'  # de novo a hora do início da leitura
+
+
+def test_varios_registros_no_futuro_um_aviso(amb):
+    from datetime import datetime
+    amb.gravar([_reg(1, 'ACME', '20991231235959'), _reg(2, 'BETA', '20990101000000')])
+    r = amb.ciclo(relogio=lambda: datetime(2026, 12, 3, 10, 0, 0))
+    assert r.avisos == ['2 registros com data de alteração no futuro — conferir o relógio das estações']
+
+
+# ---------------------------------------------------------------- isolamento por identidade (I6)
+def test_erro_ao_montar_uma_identidade_pula_so_ela(amb, monkeypatch):
+    def pmar_ativo(registro, parametros):
+        if registro['CODIGO'] == 2:
+            raise ValueError('valor estranho')
+        return 'S'
+    monkeypatch.setattr(amb.preset.regras, 'pmar_ativo', pmar_ativo)
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000'),
+                _reg(3, 'GAMA', '20261203100000')])
+    r = amb.ciclo(margem_s=0)
+    assert r.erro is None and r.inseridos == 2
+    assert r.avisos == ['Registro 2 ignorado neste ciclo: valor estranho']
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 3]
+    assert set(amb.estado.espelho('marcas')) == {(1,), (3,)} and amb.estado.id_de('marcas', (2,)) is None
+    assert amb.estado.marca('marcas') == '20261202100000'  # não passa do 2 (de 02/12): ele volta no próximo ciclo
+    monkeypatch.setattr(amb.preset.regras, 'pmar_ativo', lambda registro, parametros: 'S')
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000'),
+                _reg(3, 'GAMA', '20261203100000'), _reg(4, 'DELTA', '20261201000000')])
+    r = amb.ciclo(margem_s=0)
+    assert r.erro is None and r.inseridos == 1  # o 4 é anterior à marca: só o 2 volta
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2, 3]
+
+
+def test_registro_recusado_pelo_banco_pula_so_ele(amb):
+    amb.sessao.recusar_em = lambda op, tabela, dados: op == 'inserir' and dados['ID_MARCA'] == 2
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000'),
+                _reg(3, 'GAMA', '20261201100000')])
+    r = amb.ciclo(margem_s=0)
+    assert r.erro is None and (r.inseridos, r.campos) == (2, 4)
+    assert r.avisos == ['Registro 2 ignorado neste ciclo: TB_PROD_MARCA recusou o registro (simulado)']
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 3]
+    assert amb.estado.id_de('marcas', (2,)) is None and (2,) not in amb.estado.espelho('marcas')
+    assert {h['chave'] for h in amb.estado.historico()} == {(1,), (3,)}
+    amb.sessao.recusar_em = None
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000'),
+                _reg(3, 'GAMA', '20261201100000')])
+    r = amb.ciclo(margem_s=0)
+    assert r.erro is None and r.inseridos == 1 and amb.estado.id_de('marcas', (2,)) == 2
+
+
+def test_falha_de_conexao_ainda_derruba_a_entidade(amb):
+    amb.sessao.falhar_em = lambda op, tabela, dados: op == 'inserir' and dados['ID_MARCA'] == 2
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000')])
+    r = amb.ciclo()
+    assert r.erro and amb.linhas() == [] and amb.estado.ids('marcas') == {}
+
+
+# ---------------------------------------------------------------- registro que some da origem (I7)
+def test_leitura_completa_tira_do_espelho_o_que_sumiu(amb):
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261201100000'),
+                _reg(3, 'GAMA', '20261201100000')])
+    amb.ciclo()
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    r = amb.ciclo()  # incremental: não sabe o que sumiu
+    assert r.avisos == [] and set(amb.estado.espelho('marcas')) == {(1,), (2,), (3,)}
+    r = amb.ciclo(completa=True)
+    assert r.erro is None and r.avisos == ['2 registros sumiram da origem']
+    assert set(amb.estado.espelho('marcas')) == {(1,)}
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2, 3]  # o cadastro no UpSystem nunca é apagado
+    assert amb.estado.id_de('marcas', (2,)) == 2

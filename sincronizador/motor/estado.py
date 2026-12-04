@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ident(tipo TEXT NOT NULL, chave TEXT NOT NULL, id INT
 CREATE TABLE IF NOT EXISTS proprio(lista TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(lista, item));
 CREATE TABLE IF NOT EXISTS historico(seq INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL,
     ciclo TEXT, tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT, ent TEXT);
+CREATE TABLE IF NOT EXISTS gravando(ent TEXT PRIMARY KEY, quando TEXT NOT NULL, tipos TEXT NOT NULL DEFAULT '[]');
 """
 
 
@@ -92,6 +93,7 @@ class Lote:
         self.marca: str | None = None
         self.ciclo: str | None = None
         self._espelho: dict[str, str] = {}
+        self._esquecidos: set[str] = set()  # chaves que saem do espelho (sumiram da origem)
         self._ids: list[tuple[str, str, int]] = []
         self._proprios: list[tuple[bool, str, str]] = []  # (incluir?, lista, item), em ordem
         self._alteracoes: list[tuple[str, str, str, str | None, str | None]] = []
@@ -99,8 +101,28 @@ class Lote:
     def espelhar(self, chave: tuple, valores: dict) -> None:
         self._espelho[_chave_json(chave)] = _dump(valores)
 
+    def esquecer(self, chave: tuple) -> None:
+        """A chave sai do espelho (o registro sumiu da origem)."""
+        self._esquecidos.add(_chave_json(chave))
+
     def ligar_id(self, tipo: str, chave: tuple, id: int) -> None:
         self._ids.append((tipo, _chave_json(chave), int(id)))
+
+    def desligar_id(self, tipo: str, chave: tuple) -> None:
+        """Desfaz as ligações deste lote de (tipo, chave) (a identidade ficou de fora do ciclo)."""
+        k = _chave_json(chave)
+        self._ids = [i for i in self._ids if (i[0], i[1]) != (tipo, k)]
+
+    def tipos_ligados(self) -> set[str]:
+        return {t for t, _, _ in self._ids}
+
+    def posicao(self) -> tuple[int, int, int]:
+        """Ponto do lote para `voltar` (ligações, próprios e histórico acrescentados depois dele saem)."""
+        return len(self._ids), len(self._proprios), len(self._alteracoes)
+
+    def voltar(self, posicao: tuple[int, int, int]) -> None:
+        ids, proprios, alteracoes = posicao
+        del self._ids[ids:], self._proprios[proprios:], self._alteracoes[alteracoes:]
 
     def incluir_proprio(self, lista: str, item: tuple) -> None:
         self._proprios.append((True, lista, _chave_json(item)))
@@ -189,11 +211,41 @@ class Estado:
     def novo_lote(self, ent: str) -> Lote:
         return Lote(ent)
 
+    # ciclo interrompido: marca antes do commit do destino, limpa no `aplicar`
+    def marcar_gravando(self, ent: str, tipos: set[str] | frozenset = frozenset()) -> None:
+        """O destino desta entidade está prestes a receber commit: se o processo morrer antes do `aplicar`, o
+        próximo ciclo sabe que o banco pode ter registros que o estado não conhece. `tipos`: as identidades que
+        o lote liga (inclui as auxiliares de `ctx.garantir`, de outro tipo)."""
+        con = self._con()
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            con.execute('INSERT OR REPLACE INTO gravando VALUES(?,?,?)',
+                        (ent, datetime.now().isoformat(timespec='seconds'), json.dumps(sorted(tipos))))
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
+
+    def gravando(self) -> dict[str, set[str]]:
+        """Entidades com commit no destino sem `aplicar` no estado: {entidade: tipos que o lote ligava}."""
+        return {e: set(json.loads(t)) for e, t in self._con().execute('SELECT ent, tipos FROM gravando')}
+
+    def limpar_gravando(self, ent: str) -> None:
+        con = self._con()
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            con.execute('DELETE FROM gravando WHERE ent=?', (ent,))
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
+
     def aplicar(self, lote: Lote) -> None:
         con = self._con()
         quando = datetime.now().isoformat(timespec='seconds')
         con.execute('BEGIN IMMEDIATE')
         try:
+            con.execute('DELETE FROM gravando WHERE ent=?', (lote.ent,))
             if lote.assinatura is not None:
                 con.execute('INSERT OR REPLACE INTO assinatura VALUES(?,?,?)',
                             (lote.ent, float(lote.assinatura[0]), int(lote.assinatura[1])))
@@ -201,6 +253,8 @@ class Estado:
                 con.execute('INSERT OR REPLACE INTO marca VALUES(?,?)', (lote.ent, lote.marca))
             con.executemany('INSERT OR REPLACE INTO espelho VALUES(?,?,?)',
                             [(lote.ent, c, v) for c, v in lote._espelho.items()])
+            con.executemany('DELETE FROM espelho WHERE ent=? AND chave=?',
+                            [(lote.ent, c) for c in lote._esquecidos - set(lote._espelho)])
             con.executemany('INSERT OR REPLACE INTO ident VALUES(?,?,?)', lote._ids)
             for incluir, lista, item in lote._proprios:
                 if incluir:
