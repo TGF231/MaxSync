@@ -190,7 +190,9 @@ def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, c
     leitura = _Leitura({}, {}, set(), None)
     registros, lidos, datas = leitura.registros, leitura.lidos, leitura.datas
     maior: str | None = None
-    for reg in origem.ler(ent.tabela_origem, ent.campo_alteracao, desde, campos=nomes, avisos=leitura.avisos):
+    sinais: dict = {}
+    for reg in origem.ler(ent.tabela_origem, ent.campo_alteracao, desde, campos=nomes, avisos=leitura.avisos,
+                          sinais=sinais):
         chave = tuple(reg[k] for k in chave_origem)
         if chave in registros and chave not in leitura.repetidas:
             leitura.repetidas.append(chave)
@@ -208,7 +210,15 @@ def _ler_origem(ent: Entidade, regras: Any, origem: OrigemDbf, estado: Estado, c
 
     espelho = estado.espelho(ent.nome)
     if desde is None:  # leitura completa: o que está no espelho e não foi lido sumiu da origem
-        leitura.sumidos = set(espelho) - set(lidos)
+        sumidos = set(espelho) - set(lidos)
+        if sumidos and sinais.get('curta'):  # o leitor não viu o arquivo inteiro: não dá para dizer o que sumiu
+            leitura.avisos.append(f'{ent.tabela_origem}: o arquivo tem menos registros que o cabeçalho indica '
+                                  '(leitura incompleta); nada foi tirado do espelho')
+        elif len(sumidos) * 10 > len(espelho):  # sumiço em massa: mais provável arquivo trocado que exclusão
+            leitura.avisos.append(f'{len(sumidos)} registros sumiriam da origem (mais de 10% dos {len(espelho)} '
+                                  'conhecidos); nada foi tirado do espelho — conferir o arquivo')
+        else:
+            leitura.sumidos = sumidos
     if completa:
         leitura.alterados = set(registros)
     else:
@@ -455,20 +465,34 @@ def _gravar_dono(ent: Entidade, ctx: Contexto, itens: dict[tuple, dict], dono_id
         lote.remover_proprio(ent.nome, chave)
 
 
-def _recuperar(preset: Preset, nome: str, tipos: set[str], origem: OrigemDbf, sessao: Sessao,
-               estado: Estado) -> int:
+class RecuperacaoImpossivel(RuntimeError):
+    """O ciclo interrompido não pôde ser religado: a entidade não grava, o marcador fica."""
+
+
+def _recuperar(preset: Preset, ent: Entidade, tipos: set[str], origem: OrigemDbf, sessao: Sessao,
+               estado: Estado, avisos: list[str]) -> int:
     """Ciclo interrompido entre o commit do destino e o `estado.aplicar`: religa, em modo mescla, as identidades
-    que o banco já tem (as que o estado perdeu) e limpa o marcador, antes de sincronizar de novo — sem isso a próxima
-    leitura acharia que os registros são novos e os duplicaria. Devolve quantas identidades foram religadas."""
+    que o banco já tem (as que o estado perdeu) e só então limpa o marcador — sem isso a próxima leitura acharia que
+    os registros são novos e os duplicaria. Entidade sem identidades (lista, sem ID gerado e sem auxiliares no
+    marcador): só limpa. Falha, ou preset sem `identificar`: `RecuperacaoImpossivel`, marcador mantido. Devolve
+    quantas identidades foram religadas; os avisos da mescla vão para `avisos`."""
     from .adotar import adotar  # import local: `adotar` usa o próprio ciclo só indiretamente
-    avisos: list[str] = []
-    try:
-        contagem = adotar(preset, origem, sessao, estado, avisos, mesclar=True,
-                          tipos=tipos | {nome, f'{nome}_unidos'})
-    except NotImplementedError:  # preset sem identificar(): não há como religar
-        contagem = {}
-    finally:
+    nome = ent.nome
+    if ent.tipo == 'cadastro' and ent.id_gerado:
+        tipos = tipos | {nome, f'{nome}_unidos'}
+    if not tipos:
         estado.limpar_gravando(nome)
+        return 0
+    if not hasattr(preset.regras, 'identificar'):
+        raise RecuperacaoImpossivel(
+            f'ciclo interrompido em {nome} e o preset não sabe religar os cadastros; não é seguro gravar — '
+            f"conferir o banco e limpar com 'ciclo <perfil> --religar {nome}'")
+    try:
+        contagem = adotar(preset, origem, sessao, estado, avisos, mesclar=True, tipos=tipos)
+    except Exception as exc:
+        raise RecuperacaoImpossivel(f'recuperação do ciclo interrompido falhou: {str(exc) or type(exc).__name__}; '
+                                    'nada foi gravado, tenta de novo no próximo ciclo') from exc
+    estado.limpar_gravando(nome)
     return sum(contagem.values())
 
 
@@ -497,7 +521,10 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
         religadas = 0
         interrompido = estado.gravando()
         if not simular and nome in interrompido:
-            religadas = _recuperar(preset, nome, interrompido[nome], origem, sessao, estado)
+            religadas = _recuperar(preset, ent, interrompido[nome], origem, sessao, estado, res.avisos)
+            if religadas:
+                res.avisos.insert(0, 'recuperando ciclo interrompido: '
+                                  + _qtd(religadas, '1 identidade religada', 'identidades religadas'))
         assinatura = origem.assinatura(ent.tabela_origem)
         if not completa and estado.assinatura(nome) == assinatura:
             return res
@@ -509,10 +536,8 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
 
         ctx = Contexto(origem, sessao, preset.parametros, estado, lote, nome, leitura.registros, leitura.lidos,
                        leitura.sumidos)
+        ctx.avisos[:0] = res.avisos  # os da recuperação vêm primeiro
         res.avisos = ctx.avisos
-        if religadas:
-            ctx.aviso('recuperando ciclo interrompido: '
-                      + _qtd(religadas, '1 identidade religada', 'identidades religadas'))
         if leitura.repetidas:
             ctx.aviso(_aviso_repetidas(nome, leitura.repetidas))
         for aviso in leitura.avisos:
@@ -537,6 +562,7 @@ def sincronizar_entidade(preset: Preset, nome: str, origem: OrigemDbf, sessao: S
             _gravar_varias_tabelas(ent, ctx, desejados, sessao, lote, res)
         else:
             _gravar_cadastro(ent, ctx, desejados, sessao, lote, res)
+        ctx.fechar_avisos()
         res.inseridos += ctx.inseridos  # registros auxiliares de `ctx.garantir`
         res.atualizados += ctx.atualizados  # e gravações das regras (ex.: `depois_das_listas`)
         res.excluidos += ctx.excluidos

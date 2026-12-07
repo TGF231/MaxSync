@@ -108,7 +108,7 @@ def _rodar_entidade(preset, nome, origem, abrir_sessao, estado, simular, complet
 
 
 def executar_ciclo(preset: Preset, origem: OrigemDbf, abrir_sessao: Callable[[], Sessao], estado: Estado,
-                   simular: bool = False, completa: bool = False, max_threads: int = 4,
+                   simular: bool = False, completa: bool | set[str] = False, max_threads: int = 4,
                    ao_terminar: Callable[[Resultado], None] | None = None,
                    executor: Executor | None = None) -> list[Resultado]:
     _validar(preset)
@@ -140,8 +140,9 @@ def executar_ciclo(preset: Preset, origem: OrigemDbf, abrir_sessao: Callable[[],
                     concluir(Resultado(nome, erro=f'Dependência com erro: {ruim}', simulado=simular))
                 elif all(d in resultados for d in deps):
                     pendentes.discard(nome)
+                    inteira = completa if isinstance(completa, bool) else nome in completa
                     em_voo[pool.submit(_rodar_entidade, preset, nome, origem, abrir_sessao, estado, simular,
-                                       completa, ciclo)] = nome
+                                       inteira, ciclo)] = nome
             if not em_voo:
                 continue  # só havia bloqueios; reavalia os dependentes deles
             prontos, _ = wait(em_voo, return_when=FIRST_COMPLETED)
@@ -207,16 +208,24 @@ def _hora_conferencia(texto: str) -> hora:
     try:
         return hora.fromisoformat(texto)
     except (TypeError, ValueError):
-        raise ValueError(f'Perfil com conferencia_diaria inválida: "{texto}". Use a hora do dia, ex.: "12:00".')             from None
+        motivo = f'Perfil com conferencia_diaria inválida: "{texto}". Use a hora do dia, ex.: "12:00".'
+        raise ValueError(motivo) from None
 
 
-def conferencia_devida(ultimo: datetime | None, agora: datetime, conferencia: hora) -> bool:
-    """O primeiro ciclo depois da hora da conferência de cada dia roda completo: devida se o último completo sem
-    erro é anterior à última vez que o relógio passou por essa hora (hoje, ou ontem se ainda não deu a hora)."""
+# entidade que falhou na conferência tenta de novo, completa, no máximo uma vez neste intervalo
+REPETIR_CONFERENCIA = timedelta(hours=1)
+
+
+def conferencia_devida(sucesso: datetime | None, tentativa: datetime | None, agora: datetime,
+                       conferencia: hora) -> bool:
+    """O primeiro ciclo depois da hora da conferência de cada dia lê a entidade inteira: devida se o último completo
+    sem erro dela é anterior à última vez que o relógio passou por essa hora (hoje, ou ontem se ainda não deu a
+    hora) e a última tentativa foi há mais de `REPETIR_CONFERENCIA` (a que falha não relê tudo a cada ciclo)."""
     limite = datetime.combine(agora.date(), conferencia)
     if agora < limite:
         limite -= timedelta(days=1)
-    return ultimo is None or ultimo < limite
+    return ((sucesso is None or sucesso < limite)
+            and (tentativa is None or agora - tentativa > REPETIR_CONFERENCIA))
 
 
 class Sincronizador:
@@ -228,7 +237,7 @@ class Sincronizador:
         self.perfil = perfil
         self._conferencia = _hora_conferencia(perfil.conferencia_diaria)
         self._relogio = relogio
-        self.ultimo_completo = False  # o último `ciclo` rodou como completo (pedido ou pela conferência diária)
+        self.ultimos_completos: set[str] = set()  # entidades que o último `ciclo` leu inteiras
         pasta = pasta_perfil(perfil.nome, raiz)
         pasta.mkdir(parents=True, exist_ok=True)
         raiz_presets = raiz_presets or PROJETO / 'presets'
@@ -262,23 +271,33 @@ class Sincronizador:
         finally:
             self._trava.release()
 
-    def conferencia_devida(self) -> bool:
-        """O próximo ciclo roda completo pela conferência diária (`Perfil.conferencia_diaria`)."""
-        return conferencia_devida(self.estado.ultimo_completo(), self._relogio(), self._conferencia)
+    def conferencia_devida(self) -> set[str]:
+        """Entidades que o próximo ciclo lê inteiras pela conferência diária (`Perfil.conferencia_diaria`)."""
+        agora, registro = self._relogio(), self.estado.conferencias()
+        return {n for n in self.preset.entidades
+                if conferencia_devida(*registro.get(n, (None, None)), agora, self._conferencia)}
 
-    def ciclo(self, simular: bool = False, completa: bool = False,
+    def ciclo(self, simular: bool = False, completa: bool | set[str] = False,
               ao_terminar: Callable[[Resultado], None] | None = None) -> list[Resultado]:
-        """Roda completo também quando a conferência diária está devida (fica em `ultimo_completo`). Completo sem
-        erro (e não simulado) registra a conferência do dia."""
+        """`completa`: True (todas) ou as entidades a ler inteiras; a elas se juntam as da conferência diária (ficam
+        em `ultimos_completos`). Fora da simulação, cada completa registra a tentativa e, sem erro, o sucesso."""
+        def terminar(r: Resultado) -> None:
+            if r.erro:  # a mensagem de recuperação manda usar o perfil pelo nome
+                r.erro = r.erro.replace('<perfil>', self.perfil.nome)
+            if ao_terminar:
+                ao_terminar(r)
+
         with self.exclusivo():
             inicio = self._relogio()
-            completa = completa or self.conferencia_devida()
-            self.ultimo_completo = completa
+            completas = set(self.preset.entidades) if completa is True else set(completa or ())
+            completas |= self.conferencia_devida()
+            self.ultimos_completos = completas
             resultados = executar_ciclo(self.preset, self.origem, self.abrir_sessao, self.estado, simular=simular,
-                                        completa=completa, max_threads=self._max_threads, ao_terminar=ao_terminar,
+                                        completa=completas, max_threads=self._max_threads, ao_terminar=terminar,
                                         executor=self._executor)
-            if completa and not simular and not any(r.erro for r in resultados):
-                self.estado.registrar_completo(inicio)
+            if completas and not simular:
+                self.estado.registrar_conferencia(inicio, {r.entidade for r in resultados} & completas,
+                                                  {r.entidade for r in resultados if not r.erro} & completas)
             return resultados
 
     def fechar(self) -> None:

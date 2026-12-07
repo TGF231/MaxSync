@@ -186,3 +186,16 @@ def test_produto_recusado_numa_das_tabelas_sai_inteiro(amb):
     amb.gravar([{'CODIGO': 1}, {'CODIGO': 2}, {'CODIGO': 3}])
     r = amb.ciclo()
     assert r.erro is None and r.inseridos == 3 and sorted(amb.produtos()) == [1, 2, 3]
+
+
+def test_marca_nova_recusada_pelo_banco_nao_deixa_id_fantasma(amb):
+    """O banco recusa a marca criada pelo texto: o produto fica de fora com aviso, a marca ('T', texto) não fica
+    ligada, e o próximo produto com o mesmo texto também fica de fora (sem PRD_MARCA apontando para o nada)."""
+    amb.sessao.recusar_em = lambda op, tabela, dados: tabela == 'TB_PROD_MARCA'
+    amb.gravar([{'CODIGO': 1, 'MARCA': 'XPTO'}, {'CODIGO': 2, 'MARCA': 'XPTO'}, {'CODIGO': 3}])
+    r = amb.ciclo()
+    assert r.erro is None
+    assert r.avisos == ['Registro 1 ignorado neste ciclo: TB_PROD_MARCA recusou o registro (simulado)',
+                        'Registro 2 ignorado neste ciclo: TB_PROD_MARCA recusou o registro (simulado)']
+    assert sorted(amb.produtos()) == [3]
+    assert amb.estado.id_de('marcas', ('T', 'XPTO')) is None

@@ -1,7 +1,7 @@
 """Linha de comando do sincronizador.
 
     python -m sincronizador perfil criar <nome> --origem <pasta> --banco <fdb> --preset autosys_autopecas
-    python -m sincronizador ciclo <nome> [--simular] [--completa] [--adotar]
+    python -m sincronizador ciclo <nome> [--simular] [--completa] [--adotar] [--religar <entidade>]
     python -m sincronizador historico <nome> [--filtro X] [--limite N]
 
 Códigos de saída: 0 ok · 1 alguma entidade com erro · 2 uso, perfil ou conexão · 3 banco em uso sem identidades
@@ -173,7 +173,21 @@ def _ciclo(a) -> int:
         sinc.fechar()
 
 
+def _religar(sinc, ent: str) -> int:
+    """Decisão do usuário, depois de conferir o banco: o ciclo interrompido da entidade não vai ser religado (o
+    preset não sabe); o marcador sai e o próximo ciclo grava normalmente."""
+    if ent not in sinc.estado.gravando():
+        print(f'{ent} não tem ciclo interrompido: nada a limpar.')
+        return 2
+    sinc.estado.limpar_gravando(ent)
+    print(f'Marcador de ciclo interrompido de {ent} limpo por decisão do usuário: o próximo ciclo grava sem '
+          'religar os cadastros dessa entidade.')
+    return 0
+
+
 def _ciclo_exclusivo(a, sinc) -> int:
+    if a.religar:
+        return _religar(sinc, a.religar)
     estado_real, temporario = sinc.estado, None
     try:
         completa = a.completa
@@ -194,10 +208,11 @@ def _ciclo_exclusivo(a, sinc) -> int:
             for linha in linhas_resultado(r):
                 print(linha, flush=True)
 
-        if not completa and sinc.conferencia_devida():
-            print(f'Conferência diária ({sinc.perfil.conferencia_diaria}): este ciclo roda completo, '
-                  'relendo toda a origem.')
-            completa = True
+        devidas = set() if completa else sinc.conferencia_devida()
+        if devidas:
+            print(f'Conferência diária ({sinc.perfil.conferencia_diaria}): relendo toda a origem de '
+                  f'{", ".join(sorted(devidas))}.')
+            completa = devidas
         inicio = time.perf_counter()
         resultados = sinc.ciclo(simular=a.simular, completa=completa, ao_terminar=ao_terminar)
         print(linha_total(resultados, time.perf_counter() - inicio, a.simular))
@@ -282,6 +297,9 @@ def _parser() -> _Parser:
                             'só para esta simulação)')
     ciclo.add_argument('--completa', action='store_true', help='relê toda a origem')
     ciclo.add_argument('--adotar', action='store_true', help='liga os cadastros que o banco já tem antes do ciclo')
+    ciclo.add_argument('--religar', metavar='ENTIDADE',
+                       help='limpa o marcador de ciclo interrompido da entidade (depois de conferir o banco) e sai, '
+                            'sem rodar o ciclo')
     ciclo.set_defaults(funcao=_ciclo)
 
     hist = sub.add_parser('historico', help='alterações gravadas, da mais recente')

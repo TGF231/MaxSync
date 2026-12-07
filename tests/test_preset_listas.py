@@ -196,7 +196,8 @@ def test_similares_em_estrela_e_raiz_que_muda(amb):
     assert (r.inseridos, r.atualizados, r.excluidos) == (0, 0, 0)
 
 
-def test_codigo_por_fornecedor_que_muda_de_produto(amb):
+def test_codigo_por_fornecedor_que_muda_de_produto(amb, tmp_path):
+    gravar_dbf(tmp_path / 'dbf' / 'FORNECED.DBF', [('CODIGO', 'N', 5)], [{'CODIGO': 7}])  # o 8 não existe
     amb.ligar_fornecedor(7, 70)
     xml = [{'CODIGO': 1, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'ABC'},
            {'CODIGO': 2, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'ABC'},  # repetido: um só
@@ -309,19 +310,18 @@ def test_gancho_mantem_o_codigo_que_nao_cabe_na_referencia(amb):
 
 
 def test_codigo_por_fornecedor_que_sumiu_da_origem_sai_da_lista(amb):
-    """Leitura completa: o registro de PROD_XML que sumiu sai do espelho e o item que o motor incluiu por ele sai
-    da lista (o cadastro do produto fica)."""
+    """Leitura completa: o registro de PROD_XML que sumiu (1 de 11, abaixo de 10%) sai do espelho e o item que o
+    motor incluiu por ele sai da lista (o cadastro do produto fica)."""
     amb.ligar_fornecedor(7, 70)
-    xml = [{'CODIGO': 1, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'ABC'},
-           {'CODIGO': 2, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': 'DEF'}]
+    xml = [{'CODIGO': i, 'FORNECEDOR': 7, 'PROD_SIST': 100, 'PROD_FORN': f'C{i:02}'} for i in range(1, 12)]
     amb.gravar([{'CODIGO': 100}], xml)
     amb.sincronizar()
-    assert amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT') == [(100, 'ABC'), (100, 'DEF')]
-    amb.gravar([{'CODIGO': 100}], xml[:1])
+    assert len(amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT')) == 11
+    amb.gravar([{'CODIGO': 100}], xml[:-1])
     r = amb.ciclo('codigos_fornecedor', completa=True)
     assert r.avisos == ['1 registro sumiu da origem'] and r.excluidos == 1
-    assert amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT') == [(100, 'ABC')]
-    assert set(amb.estado.espelho('codigos_fornecedor')) == {(1,)}
+    assert (100, 'C11') not in amb.linhas(XML, 'PXI_PRODUTO', 'PXI_COD_PROD_EMIT')
+    assert set(amb.estado.espelho('codigos_fornecedor')) == {(i,) for i in range(1, 11)}
     assert 100 in amb.produtos()
 
 
@@ -378,3 +378,17 @@ def test_codigo_por_fornecedor_com_dono_no_espelho_sem_id_volta_no_ciclo_seguint
     r = amb.ciclo('codigos_fornecedor')
     assert r.avisos == ['Dono 200 de codigos_fornecedor sem cadastro no UpSystem: lista não sincronizada']
     assert (1,) not in amb.estado.espelho('codigos_fornecedor')
+
+
+def test_codigo_por_fornecedor_sem_ler_o_forneced_fica_para_o_proximo_ciclo(amb, tmp_path):
+    """FORNECED.DBF ilegível (ausente aqui): o registro cujo fornecedor não tem cadastro não pode ser dado como
+    sem correspondente; fica para o próximo ciclo, com um aviso só."""
+    assert not (tmp_path / 'dbf' / 'FORNECED.DBF').exists()
+    xml = [{'CODIGO': 1, 'FORNECEDOR': 8, 'PROD_SIST': 100, 'PROD_FORN': 'ABC'},
+           {'CODIGO': 2, 'FORNECEDOR': 9, 'PROD_SIST': 100, 'PROD_FORN': 'DEF'}]
+    amb.gravar([{'CODIGO': 100}], xml)
+    r = amb.sincronizar()['codigos_fornecedor']
+    assert len(r.avisos) == 1
+    assert r.avisos == ['FORNECED.DBF não pôde ser lido (arquivo não encontrado); os registros de PROD_XML que '
+                        'dependem dele ficam para o próximo ciclo']
+    assert set(amb.estado.espelho('codigos_fornecedor')) == set()

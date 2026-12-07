@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS ident(tipo TEXT NOT NULL, chave TEXT NOT NULL, id INT
 CREATE TABLE IF NOT EXISTS proprio(lista TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(lista, item));
 CREATE TABLE IF NOT EXISTS historico(seq INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL,
     ciclo TEXT, tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT, ent TEXT);
-CREATE TABLE IF NOT EXISTS completo(id INTEGER PRIMARY KEY CHECK(id = 1), quando TEXT NOT NULL);
+DROP TABLE IF EXISTS completo;
+CREATE TABLE IF NOT EXISTS conferencia(ent TEXT PRIMARY KEY, sucesso TEXT, tentativa TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gravando(ent TEXT PRIMARY KEY, quando TEXT NOT NULL, tipos TEXT NOT NULL DEFAULT '[]');
 """
 
@@ -212,13 +213,26 @@ class Estado:
     def novo_lote(self, ent: str) -> Lote:
         return Lote(ent)
 
-    # conferência diária: quando terminou, sem erro, o último ciclo completo
-    def ultimo_completo(self) -> datetime | None:
-        r = self._con().execute('SELECT quando FROM completo WHERE id=1').fetchone()
-        return datetime.fromisoformat(r[0]) if r else None
+    # conferência diária, por entidade: último completo sem erro e última tentativa de completo
+    def conferencias(self) -> dict[str, tuple[datetime | None, datetime]]:
+        """{entidade: (último completo sem erro, última tentativa de completo)}."""
+        return {e: (datetime.fromisoformat(s) if s else None, datetime.fromisoformat(t))
+                for e, s, t in self._con().execute('SELECT ent, sucesso, tentativa FROM conferencia')}
 
-    def registrar_completo(self, quando: datetime) -> None:
-        self._con().execute('INSERT OR REPLACE INTO completo VALUES(1,?)', (quando.isoformat(timespec='seconds'),))
+    def registrar_conferencia(self, quando: datetime, tentadas: set[str], com_sucesso: set[str]) -> None:
+        """Completo tentado em `tentadas` às `quando`; as de `com_sucesso` terminaram sem erro."""
+        q = quando.isoformat(timespec='seconds')
+        con = self._con()
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            for ent in tentadas:
+                con.execute('INSERT INTO conferencia VALUES(?,?,?) ON CONFLICT(ent) DO UPDATE SET tentativa=?, '
+                            'sucesso=COALESCE(?, sucesso)',
+                            (ent, q if ent in com_sucesso else None, q, q, q if ent in com_sucesso else None))
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
 
     # ciclo interrompido: marca antes do commit do destino, limpa no `aplicar`
     def marcar_gravando(self, ent: str, tipos: set[str] | frozenset = frozenset()) -> None:

@@ -37,7 +37,7 @@ def falso(monkeypatch):
             reg.inicios.append(nome)
             reg.eventos.append(('ini', nome))
             reg.ciclos.append(ciclo)
-            reg.completas.append(completa)
+            reg.completas.append((nome, completa))
         time.sleep(reg.dorme)
         with reg.trava:
             reg.fins.append(nome)
@@ -265,37 +265,43 @@ def test_trava_vale_entre_processos(tmp_path, falso):
         s.fechar()
 
 
-def test_conferencia_diaria_roda_um_ciclo_completo_por_dia_depois_da_hora(tmp_path, falso):
-    """Perfil.conferencia_diaria '12:00': o primeiro ciclo depois das 12:00 de cada dia roda como completo; os
-    outros, não. Só conta o completo que terminou sem erro (o que falhou é tentado de novo no ciclo seguinte)."""
+def test_conferencia_diaria_por_entidade(tmp_path, falso):
+    """Perfil.conferencia_diaria '12:00', por entidade: roda completa quando o último completo sem erro dela é de
+    antes da última passagem pelas 12:00 E a última tentativa foi há mais de 1 h. A que falha tenta de novo no
+    máximo de hora em hora; as outras seguem incrementais. Simulação não conta."""
     agora = [datetime(2026, 12, 4, 11, 0)]
     s = _sinc(tmp_path, falso, relogio=lambda: agora[0])
     try:
-        def rodou_completo():
+        def completas(**kw):
             falso.completas.clear()
-            s.ciclo()
-            assert len(set(falso.completas)) == 1
-            return s.ultimo_completo, falso.completas[0]
+            s.ciclo(**kw)
+            feitas = {n for n, c in falso.completas if c}
+            assert s.ultimos_completos == feitas
+            return feitas
 
-        assert rodou_completo() == (True, True)  # perfil novo: nunca houve completo
-        assert rodou_completo() == (False, False)
+        assert completas() == {'a', 'b'}  # perfil novo: nunca houve completo
+        assert completas() == set()
         agora[0] = datetime(2026, 12, 4, 12, 5)
         falso.erra = {'b'}
-        assert rodou_completo() == (True, True)
+        assert completas() == {'a', 'b'}
+        agora[0] = datetime(2026, 12, 4, 12, 30)
+        assert completas() == set()  # b tentou há menos de 1 h
+        agora[0] = datetime(2026, 12, 4, 13, 6)
+        assert completas() == {'b'}  # a já conferiu hoje
         falso.erra = set()
-        assert rodou_completo() == (True, True)  # o completo de antes falhou: de novo
-        assert rodou_completo() == (False, False)
+        agora[0] = datetime(2026, 12, 4, 13, 30)
+        assert completas() == set()
+        agora[0] = datetime(2026, 12, 4, 14, 10)
+        assert completas() == {'b'}
+        assert completas() == set()
         agora[0] = datetime(2026, 12, 5, 11, 59)
-        assert rodou_completo() == (False, False)  # ainda não é a hora de hoje
+        assert completas() == set()  # ainda não é a hora de hoje
         agora[0] = datetime(2026, 12, 5, 12, 0)
-        assert rodou_completo() == (True, True)
-        agora[0] = datetime(2026, 12, 5, 13, 0)
-        s.ciclo(completa=True)  # pedido: vale como a conferência
-        assert s.ultimo_completo is True
-        assert rodou_completo() == (False, False)
-        s.ciclo(simular=True, completa=True)  # simulação não conta
-        agora[0] = datetime(2026, 12, 8, 9, 0)  # fim de semana sem ciclo: o das 12:00 de ontem passou
-        assert rodou_completo() == (True, True)
+        assert completas(simular=True) == {'a', 'b'}  # simulação não conta
+        assert completas() == {'a', 'b'}
+        agora[0] = datetime(2026, 12, 6, 13, 0)
+        assert completas(completa=True) == {'a', 'b'}  # pedido: vale como a conferência
+        assert completas() == set()
     finally:
         s.fechar()
 

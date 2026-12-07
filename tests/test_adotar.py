@@ -390,3 +390,24 @@ def test_adotar_dados_copia(banco_copia, tmp_path):
             dict.fromkeys(preset.entidades, (None, 0, 0, 0))
     finally:
         estado.close()
+
+
+def test_mesclar_nao_liga_outra_chave_a_id_que_o_estado_ja_usa(amb):
+    amb.dbf(estoque=[{'CODIGO': 1}, {'CODIGO': 2}])
+    amb.tabela('TB_PRODUTO', _produto(12, '2'))
+    lote = amb.estado.novo_lote('teste')
+    lote.ligar_id('produtos', (1,), 12)
+    amb.estado.aplicar(lote)
+    contagem = adotar(amb.preset, amb.origem, amb.sessao, amb.estado, amb.avisos, mesclar=True, tipos={'produtos'})
+    assert contagem == {'produtos': 0}
+    assert amb.estado.id_de('produtos', (2,)) is None
+    assert 'produtos 2 não religado: o ID 12 já é de 1' in amb.avisos
+
+
+def test_mesclar_nao_liga_duas_chaves_ao_mesmo_id(amb, monkeypatch):
+    monkeypatch.setattr(amb.preset.regras, 'identificar',
+                        lambda s, o, p, avisos=None: [('produtos', (1,), 5), ('produtos', (2,), 5)])
+    contagem = adotar(amb.preset, amb.origem, amb.sessao, amb.estado, amb.avisos, mesclar=True, tipos={'produtos'})
+    assert contagem == {'produtos': 1}
+    assert amb.estado.ids('produtos') == {(1,): 5}
+    assert amb.avisos == ['produtos 2 não religado: o ID 5 já é de 1']

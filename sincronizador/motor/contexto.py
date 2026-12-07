@@ -9,6 +9,8 @@ from .valores import canonico
 # Acima deste número de identidades num ciclo, cada tabela do destino é lida uma vez só e consultada em
 # memória (em vez de uma leitura por identidade); o resultado é o mesmo.
 LIMITE_EM_BLOCO = 500
+# Avisos "registro ignorado" um a um por entidade e ciclo; o resto vira uma linha só (`fechar_avisos`).
+MAX_AVISOS_IGNORADOS = 20
 
 
 def isolavel(exc: BaseException) -> bool:
@@ -48,6 +50,7 @@ class Contexto:
         self._registros = registros
         self._lidos = lidos
         self._sumidos = set(sumidos)
+        self._ignorados = 0  # registros que `pular` deixou de fora (avisos um a um só até MAX_AVISOS_IGNORADOS)
         self.adiados: set[tuple] = set()  # chaves de origem que ficam para o próximo ciclo
         self._origens: dict[tuple, set[tuple]] = {}  # identidade -> chaves de origem de que ela vem
         self._espelhos: dict[str, dict[tuple, dict]] = {}
@@ -150,7 +153,8 @@ class Contexto:
     def garantir(self, tipo: str, chave: tuple, tabela: str, chave_destino: list[str], linha: dict) -> int:
         """Registro auxiliar (ex.: a marca que só existe como texto no produto): devolve o ID da identidade
         se já for conhecido (estado ou este ciclo); senão dá maior+1, inclui `linha` com o ID na última
-        coluna de `chave_destino`, registra no histórico e conta como inclusão do ciclo."""
+        coluna de `chave_destino`, registra no histórico e conta como inclusão do ciclo. Linha recusada pelo banco:
+        o ID dado é desfeito e o `RegistroRecusado` sobe (a identidade que pediu fica de fora do ciclo)."""
         existente = self._ja_ligado(tipo, chave)
         if existente is not None:
             return existente
@@ -160,7 +164,13 @@ class Contexto:
         faltam = [c for c in chave_destino if c not in gravar]
         if faltam:
             raise ValueError(f'Registro auxiliar {tipo} {chave} sem a coluna da chave {", ".join(faltam)}.')
-        self.sessao.inserir(tabela, gravar)
+        try:
+            self.sessao.inserir(tabela, gravar)
+        except RegistroRecusado:  # sem a linha, o ID não vale: nada fica ligado nem reservado
+            self._dados.pop((tipo, chave), None)
+            self._reservados.get((tabela, col_id), set()).discard(novo)
+            self._lote.desligar_id(tipo, chave)
+            raise
         for campo, valor in gravar.items():
             self._lote.alteracao(tabela, chave, campo, None, valor)
         self.inseridos += 1
@@ -228,6 +238,13 @@ class Contexto:
         o cita; o dono de PROD_XML vem dos registros dele): `pular` adia essas chaves."""
         self._origens.setdefault(identidade, set()).update(chaves)
 
+    def fechar_avisos(self) -> None:
+        """Fim da entidade: os registros ignorados além dos que tiveram aviso próprio viram uma linha."""
+        extra = self._ignorados - MAX_AVISOS_IGNORADOS
+        if extra > 0:
+            self.aviso(f'… e mais {extra} registro ignorado' if extra == 1 else f'… e mais {extra} registros ignorados')
+            self._ignorados = MAX_AVISOS_IGNORADOS
+
     def origens(self, identidade: tuple) -> set[tuple]:
         """Chaves de origem registradas por `origem_de` (vazio se não houver)."""
         return set(self._origens.get(identidade, ()))
@@ -236,7 +253,9 @@ class Contexto:
         """A identidade fica de fora deste ciclo: aviso com a chave e o motivo, as chaves de origem dela adiadas e os
         IDs dados ou ligados a ela neste ciclo desfeitos (para que o próximo ciclo a inclua de novo)."""
         texto = str(motivo).strip().splitlines()[0] if str(motivo).strip() else type(motivo).__name__
-        self.aviso(f'Registro {texto_chave(identidade)} ignorado neste ciclo: {texto}')
+        if self._ignorados < MAX_AVISOS_IGNORADOS:
+            self.aviso(f'Registro {texto_chave(identidade)} ignorado neste ciclo: {texto}')
+        self._ignorados += 1
         self.adiar(*self._origens.get(identidade, {identidade}))
         for (tipo, chave) in [*self._dados, *self._ligados]:
             if chave == identidade and (tipo == self._ent_nome or tipo.startswith(self._ent_nome + '_')):

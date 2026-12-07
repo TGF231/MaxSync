@@ -317,3 +317,17 @@ def test_produto_criado_durante_o_ciclo_tem_a_lista_no_ciclo_seguinte(amb):
     assert amb.codigos() == [(1, '789A', 'S'), (2, '789C', 'S'), (3, '789E', 'S')]
     assert amb.estado.marca('codigos') == '20261201130000'
     assert amb.ciclo('codigos', margem_s=0).lidos == 0  # nada mais adiado: a assinatura vale de novo
+
+
+def test_lista_com_ciclo_interrompido_so_limpa_o_marcador(amb):
+    """Lista não tem identidades: a recuperação só limpa o marcador (sem `identificar`, que este preset nem tem) e o
+    item que o ciclo interrompido já tinha incluído é assumido, sem duplicar."""
+    amb.gravar([_reg(1, '789A')])
+    amb.sincronizar()
+    amb.estado.marcar_gravando('codigos', set())
+    amb.gravar([_reg(1, '789A', '789B', dt='20261202100000')])
+    amb.usuario_inclui(1, '789B', 'N')  # gravado pelo ciclo interrompido
+    r = amb.ciclo()
+    assert r.erro is None and r.inseridos == 0
+    assert amb.estado.gravando() == {}
+    assert amb.estado.proprios('codigos') == {(1, '789A'), (1, '789B')}

@@ -9,7 +9,8 @@ Identidade reclamada por mais de um ID: fica o menor, com aviso. Tipo que o esta
 forem exatamente as mesmas (adotar de novo não muda nada); senão `ValueError`, sem ligar nada.
 
 Modo mescla (`mesclar=True`, usado na recuperação de ciclo interrompido): acrescenta ao estado as identidades que
-ele ainda não tem; chave que o estado liga a outro ID é conflito, com aviso, e fica a do estado.
+ele ainda não tem; chave que o estado liga a outro ID é conflito, com aviso, e fica a do estado; ID que já é de outra
+chave (no estado ou antes nesta mescla) também, e a chave nova não é religada.
 """
 from .destino import Sessao
 from .estado import Estado
@@ -52,9 +53,16 @@ def adotar(preset: Preset, origem: OrigemDbf, sessao: Sessao, estado: Estado,
         atuais = estado.ids(tipo)
         if mesclar:
             novos[tipo] = {}
+            dono_do_id = {i: c for c, i in atuais.items()}  # o ID é de uma chave só (estado ou esta mescla)
             for chave, id_ in ids.items():
                 if chave not in atuais:
+                    outra = dono_do_id.get(id_)
+                    if outra is not None:
+                        avisos.append(f'{tipo} {_texto_chave(chave)} não religado: o ID {id_} já é de '
+                                      f'{_texto_chave(outra)}')
+                        continue
                     novos[tipo][chave] = id_
+                    dono_do_id[id_] = chave
                 elif atuais[chave] != id_:
                     avisos.append(f'{tipo} {_texto_chave(chave)}: o banco está no ID {id_}, mas o estado já o liga '
                                   f'ao {atuais[chave]}; mantido o do estado')

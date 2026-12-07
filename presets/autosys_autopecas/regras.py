@@ -1010,16 +1010,31 @@ def _rotulo(ident: tuple) -> str:
     return f'{ident[1]} (suplente)' if ident[0] == 'S' else str(ident[0])
 
 
-def _codigos_na_origem(ctx, tabela: str) -> set:
+def _codigos_na_origem(ctx, tabela: str) -> set | None:
     """Códigos que existem na tabela da origem (lida uma vez por ciclo, só quando um PROD_XML precisa): um registro
-    cujo fornecedor ou produto ainda não chegou ao UpSystem fica para o próximo ciclo, em vez de ser descartado."""
+    cujo fornecedor ou produto ainda não chegou ao UpSystem fica para o próximo ciclo, em vez de ser descartado.
+    Tabela ilegível: None, com um aviso (quem pergunta adia o registro: sem ela não dá para dizer que falta)."""
     if tabela not in ctx.cache.setdefault('codigos_origem', {}):
         try:
             codigos = {r['CODIGO'] for r in ctx.origem.ler(tabela, campos=['CODIGO'])}
-        except (OSError, KeyError):
-            codigos = set()
+        except (OSError, KeyError, ValueError) as exc:
+            codigos = None
+            if isinstance(exc, FileNotFoundError):
+                motivo = 'arquivo não encontrado'
+            elif isinstance(exc, OSError) and exc.strerror:
+                motivo = exc.strerror
+            else:
+                motivo = str(exc) or type(exc).__name__
+            ctx.aviso(f'{tabela}.DBF não pôde ser lido ({motivo}); os registros de PROD_XML '
+                      'que dependem dele ficam para o próximo ciclo')
         ctx.cache['codigos_origem'][tabela] = codigos
     return ctx.cache['codigos_origem'][tabela]
+
+
+def _ainda_vem(ctx, tabela: str, codigo) -> bool:
+    """O código está na tabela da origem (ainda vai chegar ao UpSystem), ou a tabela não pôde ser lida."""
+    codigos = _codigos_na_origem(ctx, tabela)
+    return codigos is None or codigo in codigos
 
 
 
@@ -1047,14 +1062,14 @@ def _codigos_fornecedor(ctx, alterados: set[tuple]) -> dict[tuple, dict]:
             continue
         p = produtos.get((x['PROD_SIST'],))
         emitente = ctx.id_conhecido('fornecedores', (x['FORNECEDOR'],)) if x['FORNECEDOR'] else None
-        if emitente is None and x['FORNECEDOR'] and x['FORNECEDOR'] in _codigos_na_origem(ctx, 'FORNECED'):
-            if k in alterados:
+        if emitente is None and x['FORNECEDOR'] and _ainda_vem(ctx, 'FORNECED', x['FORNECEDOR']):
+            if k in alterados and _codigos_na_origem(ctx, 'FORNECED') is not None:
                 ctx.aviso(f'PROD_XML {x["CODIGO"]}: fornecedor {x["FORNECEDOR"]} ainda sem cadastro no UpSystem; '
                           'fica para o próximo ciclo')
             ctx.adiar(k)
             continue
-        if p is None and x['PROD_SIST'] and x['PROD_SIST'] in _codigos_na_origem(ctx, 'ESTOQUE'):
-            if k in alterados:
+        if p is None and x['PROD_SIST'] and _ainda_vem(ctx, 'ESTOQUE', x['PROD_SIST']):
+            if k in alterados and _codigos_na_origem(ctx, 'ESTOQUE') is not None:
                 ctx.aviso(f'PROD_XML {x["CODIGO"]}: produto {x["PROD_SIST"]} ainda sem cadastro no UpSystem; '
                           'fica para o próximo ciclo')
             ctx.adiar(k)

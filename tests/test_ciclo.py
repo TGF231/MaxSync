@@ -835,14 +835,141 @@ def test_falha_de_conexao_ainda_derruba_a_entidade(amb):
 
 # ---------------------------------------------------------------- registro que some da origem (I7)
 def test_leitura_completa_tira_do_espelho_o_que_sumiu(amb):
+    """2 de 20 (10%, não mais): saem do espelho; o cadastro no UpSystem fica."""
+    todos = [_reg(i, f'M{i}', '20261201100000') for i in range(1, 21)]
+    amb.gravar(todos)
+    amb.ciclo()
+    amb.gravar([r for r in todos if r['CODIGO'] not in (2, 3)])
+    r = amb.ciclo()  # incremental: não sabe o que sumiu
+    assert r.avisos == [] and len(amb.estado.espelho('marcas')) == 20
+    r = amb.ciclo(completa=True)
+    assert r.erro is None and r.avisos == ['2 registros sumiram da origem']
+    assert set(amb.estado.espelho('marcas')) == {(i,) for i in range(1, 21)} - {(2,), (3,)}
+    assert len(amb.linhas()) == 20  # o cadastro no UpSystem nunca é apagado
+    assert amb.estado.id_de('marcas', (2,)) == 2
+
+
+# ---------------------------------------------------------------- segunda onda: recuperação (N1, N3, N4)
+def _interromper(amb, monkeypatch):
+    """Commit no destino e falha no `aplicar`: o marcador fica e o estado não sabe dos registros."""
+    real = amb.estado.aplicar
+
+    def falhar(lote):
+        raise RuntimeError('disco cheio')
+    monkeypatch.setattr(amb.estado, 'aplicar', falhar)
+    assert amb.ciclo().erro is not None
+    monkeypatch.setattr(amb.estado, 'aplicar', real)
+    amb.sessao.comandos.clear()
+
+
+def test_recuperacao_que_falha_mantem_o_marcador_e_nao_grava(amb, monkeypatch):
+    amb.preset = replace(amb.preset, entidades={
+        'marcas': replace(amb.preset.entidades['marcas'], id_sugerido=False)})
+    amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261202100000')])
+    _interromper(amb, monkeypatch)
+    original = amb.preset.regras.identificar
+
+    def quebrar(*a, **k):
+        raise OSError('rede caiu')
+    monkeypatch.setattr(amb.preset.regras, 'identificar', quebrar)
+    r = amb.ciclo()
+    assert r.erro == ('recuperação do ciclo interrompido falhou: rede caiu; nada foi gravado, tenta de novo no '
+                      'próximo ciclo')
+    assert amb.sessao.comandos == [] and r.inseridos == 0
+    assert amb.estado.gravando() == {'marcas': {'marcas'}}
+    monkeypatch.setattr(amb.preset.regras, 'identificar', original)
+    r = amb.ciclo()
+    assert r.erro is None and (r.inseridos, r.atualizados) == (0, 0)
+    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2]
+    assert amb.estado.gravando() == {}
+
+
+def test_marcador_gravado_antes_do_commit_do_destino(amb, monkeypatch):
+    vistos = []
+    real = amb.sessao.commit
+
+    def commit():
+        vistos.append(amb.estado.gravando())
+        real()
+    monkeypatch.setattr(amb.sessao, 'commit', commit)
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    assert amb.ciclo().erro is None
+    assert vistos == [{'marcas': {'marcas'}}]
+    assert amb.estado.gravando() == {}
+
+
+def test_avisos_da_recuperacao_chegam_ao_resultado(amb, monkeypatch):
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    lote = amb.estado.novo_lote('outro')
+    lote.ligar_id('marcas', (1,), 7)
+    amb.estado.aplicar(lote)
+    amb.estado.marcar_gravando('marcas', {'marcas'})
+    monkeypatch.setattr(amb.preset.regras, 'identificar', lambda s, o, p, avisos=None: [('marcas', (1,), 3)])
+    r = amb.ciclo()
+    assert 'marcas 1: o banco está no ID 3, mas o estado já o liga ao 7; mantido o do estado' in r.avisos
+    assert amb.estado.gravando() == {}
+
+
+def test_preset_sem_identificar_com_ciclo_interrompido_nao_grava(amb, monkeypatch):
+    monkeypatch.delattr(amb.preset.regras, 'identificar')
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    amb.estado.marcar_gravando('marcas', {'marcas'})
+    r = amb.ciclo()
+    assert r.erro == ("ciclo interrompido em marcas e o preset não sabe religar os cadastros; não é seguro gravar "
+                      "— conferir o banco e limpar com 'ciclo <perfil> --religar marcas'")
+    assert amb.linhas() == [] and amb.estado.gravando() == {'marcas': {'marcas'}}
+
+
+def test_entidade_sem_identidades_so_limpa_o_marcador(amb, monkeypatch):
+    """Sem ID gerado e sem auxiliares no marcador: não há o que religar; `identificar` nem é chamado."""
+    amb.preset = replace(amb.preset, entidades={
+        'marcas': replace(amb.preset.entidades['marcas'], id_gerado=False)})
+
+    def proibido(*a, **k):
+        raise AssertionError('identificar não deveria rodar')
+    monkeypatch.setattr(amb.preset.regras, 'identificar', proibido)
+    amb.gravar([_reg(1, 'ACME', '20261201100000')])
+    amb.estado.marcar_gravando('marcas', set())
+    amb.ciclo()  # o preset de teste não mapeia ID_MARCA sem ID gerado; importa só a recuperação
+    assert amb.estado.gravando() == {}
+
+
+# ---------------------------------------------------------------- N6: o que sumiu, com cautela
+def test_leitura_curta_nao_tira_nada_do_espelho(amb):
+    amb.gravar([_reg(i, f'M{i}', '20261201100000') for i in range(1, 21)])
+    amb.ciclo()
+    caminho = amb.pasta / 'MARCAS.DBF'
+    dados = caminho.read_bytes()
+    caminho.write_bytes(dados[:-(51 * 3 + 1)])  # cabeçalho diz 20; o arquivo tem 17
+    r = amb.ciclo(completa=True)
+    assert r.erro is None
+    assert r.avisos == ['MARCAS: o arquivo tem menos registros que o cabeçalho indica (leitura incompleta); '
+                        'nada foi tirado do espelho']
+    assert len(amb.estado.espelho('marcas')) == 20
+
+
+def test_muitos_sumidos_so_avisam(amb):
     amb.gravar([_reg(1, 'ACME', '20261201100000'), _reg(2, 'BETA', '20261201100000'),
                 _reg(3, 'GAMA', '20261201100000')])
     amb.ciclo()
     amb.gravar([_reg(1, 'ACME', '20261201100000')])
-    r = amb.ciclo()  # incremental: não sabe o que sumiu
-    assert r.avisos == [] and set(amb.estado.espelho('marcas')) == {(1,), (2,), (3,)}
     r = amb.ciclo(completa=True)
-    assert r.erro is None and r.avisos == ['2 registros sumiram da origem']
-    assert set(amb.estado.espelho('marcas')) == {(1,)}
-    assert [l['ID_MARCA'] for l in amb.linhas()] == [1, 2, 3]  # o cadastro no UpSystem nunca é apagado
-    assert amb.estado.id_de('marcas', (2,)) == 2
+    assert r.avisos == ['2 registros sumiriam da origem (mais de 10% dos 3 conhecidos); nada foi tirado do espelho '
+                        '— conferir o arquivo']
+    assert set(amb.estado.espelho('marcas')) == {(1,), (2,), (3,)}
+
+
+# ---------------------------------------------------------------- N7: no máximo 20 avisos de registro ignorado
+def test_avisos_de_registro_ignorado_limitados(amb, monkeypatch):
+    def pmar_ativo(registro, parametros):
+        if registro['CODIGO'] > 5:
+            raise ValueError('valor estranho')
+        return 'S'
+    monkeypatch.setattr(amb.preset.regras, 'pmar_ativo', pmar_ativo)
+    amb.gravar([_reg(i, f'M{i}', '20261201100000') for i in range(1, 31)])
+    r = amb.ciclo(margem_s=0)
+    assert r.erro is None and r.inseridos == 5
+    ignorados = [a for a in r.avisos if 'ignorado' in a]
+    assert len(ignorados) == 21
+    assert ignorados[-1] == '… e mais 5 registros ignorados'
+    assert len(amb.estado.espelho('marcas')) == 5

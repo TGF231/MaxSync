@@ -103,7 +103,8 @@ def test_guarda_deixa_banco_vazio(perfis, monkeypatch):
     monkeypatch.setattr(Sincronizador, 'ciclo', lambda self, simular=False, completa=False, ao_terminar=None:
                         chamadas.append((simular, completa)) or [])
     assert cli.main(['ciclo', 'loja', '--simular']) == 0
-    assert chamadas == [(True, True)]  # perfil novo: a conferência diária está devida
+    assert len(chamadas) == 1 and chamadas[0][0] is True
+    assert chamadas[0][1] and chamadas[0][1] is not True  # perfil novo: conferência devida em todas
 
 
 def test_adotar_recusado_com_estado_de_outras_identidades(perfis, monkeypatch, capsys):
@@ -149,7 +150,7 @@ class SincFalso:
         self.preset = self.origem = self.abrir_sessao = None
         self.chamadas = []
         self.fechado = False
-        self.devida = False
+        self.devida = set()
         self.perfil = SimpleNamespace(conferencia_diaria='12:00')
 
     def conferencia_devida(self):
@@ -216,12 +217,12 @@ def test_saida_simulada_e_com_erro(perfis, tmp_path, monkeypatch, capsys):
 def test_conferencia_diaria_avisa_que_o_ciclo_roda_completo(perfis, tmp_path, monkeypatch, capsys):
     salvar_perfil(_perfil())
     sinc = SincFalso([Resultado('marcas')], None, tmp_path)
-    sinc.devida = True
+    sinc.devida = {'produtos', 'marcas'}
     monkeypatch.setattr(cli, '_criar_sincronizador', lambda perfil: sinc)
     assert cli.main(['ciclo', 'loja']) == 0
-    assert sinc.chamadas == [(False, True)]
+    assert sinc.chamadas == [(False, {'produtos', 'marcas'})]
     assert capsys.readouterr().out.splitlines()[0] == (
-        'Conferência diária (12:00): este ciclo roda completo, relendo toda a origem.')
+        'Conferência diária (12:00): relendo toda a origem de marcas, produtos.')
 
 
 def test_ciclo_em_andamento_sai_com_4(perfis, tmp_path, monkeypatch, capsys):
@@ -344,3 +345,26 @@ def test_perfil_travado_por_outro_processo_sai_com_4(perfis, monkeypatch, capsys
     finally:
         outro.liberar()
     assert criados[0].estado.historico() == []
+
+
+def test_religar_limpa_o_marcador_por_decisao_do_usuario(perfis, monkeypatch, capsys):
+    criados = _sinc_memoria({}, monkeypatch, perfis)
+    chamadas = []
+    monkeypatch.setattr(Sincronizador, 'ciclo', lambda self, **kw: chamadas.append(kw) or [])
+    salvar_perfil(_perfil())
+    s = cli._criar_sincronizador(_perfil())
+    s.estado.marcar_gravando('produtos', {'produtos'})
+    s.fechar()
+    criados.clear()
+    assert cli.main(['ciclo', 'loja', '--religar', 'produtos']) == 0
+    saida = capsys.readouterr().out
+    assert saida.splitlines() == [
+        'Marcador de ciclo interrompido de produtos limpo por decisão do usuário: o próximo ciclo grava sem '
+        'religar os cadastros dessa entidade.']
+    assert chamadas == [] and criados[0].estado.gravando() == {}
+
+
+def test_religar_entidade_sem_marcador(perfis, monkeypatch, capsys):
+    _sinc_memoria({}, monkeypatch, perfis)
+    assert cli.main(['ciclo', 'loja', '--religar', 'produtos']) == 2
+    assert capsys.readouterr().out.strip() == 'produtos não tem ciclo interrompido: nada a limpar.'

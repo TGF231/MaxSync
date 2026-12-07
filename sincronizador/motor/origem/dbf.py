@@ -121,24 +121,29 @@ class OrigemDbf:
             return [c.nome for c in self._cabecalho(f).campos]
 
     def ler(self, tabela: str, campo_alteracao: str | None = None, desde: str | None = None,
-            campos: list[str] | None = None, avisos: list[str] | None = None) -> Iterator[dict]:
+            campos: list[str] | None = None, avisos: list[str] | None = None,
+            sinais: dict | None = None) -> Iterator[dict]:
         """Registros não excluídos, em dicionários com nomes em maiúsculas.
 
         Com `desde`, só decodifica o registro se o campo de alteração (AAAAMMDDhhmmss) for
         >= `desde`, ou estiver vazio/fora do formato (nesses casos o registro é sempre candidato).
         `campos` limita o que é decodificado; chave e alteração não são acrescentadas sozinhas.
         Número NaN ou infinito é lido como vazio; ao fim da leitura, um aviso por campo vai para `avisos`.
+        `sinais['curta'] = True` quando o arquivo tem menos registros que o cabeçalho indica (gravação em andamento
+        ou arquivo truncado): a leitura não viu tudo.
         """
         nao_finitos: dict[str, int] = {}
         try:
-            yield from self._ler(tabela, campo_alteracao, desde, campos, nao_finitos)
+            yield from self._ler(tabela, campo_alteracao, desde, campos, nao_finitos,
+                                 {} if sinais is None else sinais)
         finally:
             if avisos is not None:
                 for nome, n in nao_finitos.items():
                     qtd = '1 valor numérico inválido' if n == 1 else f'{n} valores numéricos inválidos'
                     avisos.append(f'{tabela}: {qtd} (NaN ou infinito) em {nome}, lidos como vazios')
 
-    def _ler(self, tabela, campo_alteracao, desde, campos, nao_finitos: dict[str, int]) -> Iterator[dict]:
+    def _ler(self, tabela, campo_alteracao, desde, campos, nao_finitos: dict[str, int],
+             sinais: dict) -> Iterator[dict]:
         with open(self._caminho(tabela), 'rb') as f:
             cab = self._cabecalho(f)
             por_nome = {c.nome: c for c in cab.campos}
@@ -159,6 +164,7 @@ class OrigemDbf:
             if cab.tam_registro <= 0:
                 return
             total = min(cab.registros, max(0, (tamanho - cab.tam_cabecalho) // cab.tam_registro))
+            sinais['curta'] = total < cab.registros
             for i in range(total):
                 inicio = cab.tam_cabecalho + i * cab.tam_registro
                 f.seek(inicio)
@@ -172,6 +178,7 @@ class OrigemDbf:
                 f.seek(inicio)
                 reg = f.read(cab.tam_registro)
                 if len(reg) < cab.tam_registro:
+                    sinais['curta'] = True
                     return
                 saida = {}
                 for c in pedidos:
