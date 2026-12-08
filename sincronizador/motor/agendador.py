@@ -175,6 +175,7 @@ class Perfil:
     ajustes: dict = field(default_factory=dict)
     intervalo_min: int = 5
     conferencia_diaria: str = '12:00'
+    ativo: bool = True  # sincronização automática (no intervalo); pedidos do painel rodam mesmo desligada
 
 
 PROJETO = Path(__file__).resolve().parents[2]
