@@ -16,3 +16,11 @@ def test_comando_do_inno_leva_versao_e_pastas(tmp_path):
     assert cmd[0] == r'C:\ISCC.exe'
     assert '/DVersao=0.1.0' in cmd and f'/DDist={tmp_path / "dist"}' in cmd
     assert cmd[-1].endswith('maxsync.iss')
+
+
+def test_instalador_abre_painel_por_shellexec():
+    # O painel pede elevação (requireAdministrator); CreateProcess falha com 740.
+    from pathlib import Path
+    iss = (Path(empacotar.__file__).parents[1] / 'instalador' / 'maxsync.iss').read_text(encoding='utf-8-sig')
+    linhas = [l for l in iss.splitlines() if l.startswith('Filename: "{app}\MaxSync.exe"')]
+    assert linhas and all('shellexec' in l for l in linhas)

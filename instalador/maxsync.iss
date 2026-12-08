@@ -46,7 +46,7 @@ Filename: "{app}\MaxSyncServico.exe"; Parameters: "start"; Flags: runhidden wait
 ; o painel roda elevado (perfis só para Administradores) e a pasta Inicializar não abre programa elevado:
 ; tarefa no logon com o privilégio mais alto
 Filename: "{sys}\schtasks.exe"; Parameters: "/create /f /tn ""MaxSync"" /sc onlogon /rl highest /tr ""'{app}\MaxSync.exe'"""; Flags: runhidden waituntilterminated; StatusMsg: "Programando o painel no logon..."
-Filename: "{app}\MaxSync.exe"; Description: "Abrir o painel do MaxSync"; Flags: postinstall nowait skipifsilent; Parameters: "--abrir"
+Filename: "{app}\MaxSync.exe"; Description: "Abrir o painel do MaxSync"; Flags: postinstall nowait skipifsilent shellexec; Parameters: "--abrir"
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/delete /f /tn ""MaxSync"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoverTarefa"
