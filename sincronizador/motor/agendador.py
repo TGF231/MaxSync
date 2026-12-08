@@ -178,9 +178,6 @@ class Perfil:
     ativo: bool = True  # sincronização automática (no intervalo); pedidos do painel rodam mesmo desligada
 
 
-PROJETO = Path(__file__).resolve().parents[2]
-
-
 def conexao_de(perfil: Perfil) -> dict:
     """Campos de conexão do destino guardados no perfil (os nomes de `TipoDestino.campos`)."""
     return {'servidor': perfil.servidor, 'porta': perfil.porta, 'banco': perfil.banco, 'usuario': perfil.usuario}

@@ -40,3 +40,10 @@ def test_tipo_de_destino_upsystem():
     assert tipo.rotulo == 'UpSystem (Firebird 5)'
     assert [(c.nome, c.padrao) for c in tipo.campos] == [
         ('servidor', 'localhost'), ('porta', '3050'), ('banco', ''), ('usuario', 'SYSDBA')]
+
+
+def test_congelado_procura_presets_ao_lado_do_executavel(monkeypatch, tmp_path):
+    monkeypatch.setenv('MAXSYNC_RAIZ', str(tmp_path / 'raiz'))
+    monkeypatch.setattr('sys.frozen', True, raising=False)
+    monkeypatch.setattr('sys.executable', str(tmp_path / 'prog' / 'MaxSyncServico.exe'))
+    assert raiz.pastas_presets() == [tmp_path / 'raiz' / 'presets', tmp_path / 'prog' / 'presets']

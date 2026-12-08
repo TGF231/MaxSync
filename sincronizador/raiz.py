@@ -1,6 +1,7 @@
 r"""Onde o MaxSync guarda perfis e presets: `C:\MaxSync` (ou MAXSYNC_RAIZ)."""
 import json
 import os
+import sys
 from pathlib import Path
 
 PROJETO = Path(__file__).resolve().parents[1]
@@ -16,8 +17,10 @@ def pasta_perfis() -> Path:
 
 
 def pastas_presets() -> list[Path]:
-    r"""Presets instalados (`<raiz>\presets`) e, em desenvolvimento, os do projeto; a primeira que tiver vence."""
-    return [raiz() / 'presets', PROJETO / 'presets']
+    r"""Presets instalados (`<raiz>\presets`) e os que vêm com o programa (ao lado do executável, ou os do
+    projeto em desenvolvimento); a primeira que tiver vence."""
+    programa = Path(sys.executable).parent if getattr(sys, 'frozen', False) else PROJETO
+    return [raiz() / 'presets', programa / 'presets']
 
 
 def _destino(pasta: Path) -> str:
