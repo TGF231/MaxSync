@@ -7,10 +7,13 @@ livres e o `timeout` (busy) serializa os escritores, sem uma trava global em Pyt
 import json
 import sqlite3
 import threading
+from dataclasses import asdict
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+
+TIPOS_PEDIDO = ('sincronizar', 'simular', 'completa', 'recarregar')
 
 _ESQUEMA = """
 CREATE TABLE IF NOT EXISTS assinatura(ent TEXT PRIMARY KEY, mtime REAL NOT NULL, tamanho INTEGER NOT NULL);
@@ -24,6 +27,10 @@ CREATE TABLE IF NOT EXISTS historico(seq INTEGER PRIMARY KEY AUTOINCREMENT, quan
     ciclo TEXT, tabela TEXT NOT NULL, chave TEXT NOT NULL, campo TEXT NOT NULL, antes TEXT, depois TEXT, ent TEXT);
 DROP TABLE IF EXISTS completo;
 CREATE TABLE IF NOT EXISTS conferencia(ent TEXT PRIMARY KEY, sucesso TEXT, tentativa TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pedido(id INTEGER PRIMARY KEY AUTOINCREMENT, tipo TEXT NOT NULL, criado TEXT NOT NULL,
+                                  inicio TEXT, fim TEXT, erro TEXT);
+CREATE TABLE IF NOT EXISTS resultado(ent TEXT PRIMARY KEY, ciclo TEXT NOT NULL, quando TEXT NOT NULL,
+                                     dados TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gravando(ent TEXT PRIMARY KEY, quando TEXT NOT NULL, tipos TEXT NOT NULL DEFAULT '[]');
 """
 
@@ -192,19 +199,70 @@ class Estado:
         rows = self._con().execute('SELECT item FROM proprio WHERE lista=?', (lista,)).fetchall()
         return {_tupla(i) for (i,) in rows}
 
-    def historico(self, limite: int = 500, filtro: str | None = None) -> list[dict]:
-        sql = 'SELECT quando, ciclo, ent, tabela, chave, campo, antes, depois FROM historico'
-        args: list = []
-        if filtro:
-            sql += (" WHERE tabela LIKE ? ESCAPE '\\' OR chave LIKE ? ESCAPE '\\' OR campo LIKE ? ESCAPE '\\'")
-            padrao = '%' + filtro.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-            args += [padrao] * 3
-        sql += ' ORDER BY seq DESC LIMIT ?'
-        args.append(limite)
+    @staticmethod
+    def _filtro_historico(filtro: str | None) -> tuple[str, list]:
+        if not filtro:
+            return '', []
+        padrao = '%' + filtro.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        colunas = ('tabela', 'chave', 'campo', 'antes', 'depois', 'ent')
+        return ' WHERE ' + ' OR '.join(f"{c} LIKE ? ESCAPE '\\'" for c in colunas), [padrao] * len(colunas)
+
+    def historico(self, limite: int = 500, filtro: str | None = None, deslocamento: int = 0) -> list[dict]:
+        """Mais recentes primeiro; `filtro` (texto contido em tabela, registro, campo, valores ou cadastro) e a
+        página (`limite`, `deslocamento`) vão para o SQL: o painel não lê o histórico inteiro."""
+        onde, args = self._filtro_historico(filtro)
+        sql = ('SELECT quando, ciclo, ent, tabela, chave, campo, antes, depois FROM historico' + onde
+               + ' ORDER BY seq DESC LIMIT ? OFFSET ?')
         return [{'quando': q, 'ciclo': c, 'entidade': e, 'tabela': t, 'chave': _tupla(k), 'campo': f,
                  'antes': _load(a) if a is not None else None,
                  'depois': _load(d) if d is not None else None}
-                for q, c, e, t, k, f, a, d in self._con().execute(sql, args)]
+                for q, c, e, t, k, f, a, d in self._con().execute(sql, args + [limite, deslocamento])]
+
+    def contar_historico(self, filtro: str | None = None) -> int:
+        onde, args = self._filtro_historico(filtro)
+        return self._con().execute('SELECT COUNT(*) FROM historico' + onde, args).fetchone()[0]
+
+    # pedidos do painel ao serviço (sincronizar agora, simular, conferência completa, recarregar o perfil)
+    def pedir(self, tipo: str) -> int:
+        if tipo not in TIPOS_PEDIDO:
+            raise ValueError(f'Pedido desconhecido: "{tipo}".')
+        cur = self._con().execute('INSERT INTO pedido(tipo, criado) VALUES(?, ?)',
+                                  (tipo, datetime.now().isoformat(timespec='seconds')))
+        return cur.lastrowid
+
+    def proximo_pedido(self) -> dict | None:
+        """O pedido mais antigo ainda não iniciado, já marcado como iniciado (não sai duas vezes)."""
+        linha = self._con().execute(
+            'UPDATE pedido SET inicio=? WHERE id=(SELECT id FROM pedido WHERE inicio IS NULL ORDER BY id LIMIT 1) '
+            'RETURNING id, tipo, criado', (datetime.now().isoformat(timespec='seconds'),)).fetchone()
+        return {'id': linha[0], 'tipo': linha[1], 'criado': linha[2]} if linha else None
+
+    def devolver_pedido(self, id: int) -> None:
+        """Pedido iniciado que não pôde rodar agora (ciclo em andamento): volta para a fila."""
+        self._con().execute('UPDATE pedido SET inicio=NULL WHERE id=? AND fim IS NULL', (id,))
+
+    def reabrir_pedidos(self) -> None:
+        """Ao iniciar o serviço: pedido iniciado e não concluído (serviço parado no meio) volta para a fila."""
+        self._con().execute('UPDATE pedido SET inicio=NULL WHERE fim IS NULL')
+
+    def concluir_pedido(self, id: int, erro: str | None) -> None:
+        self._con().execute('UPDATE pedido SET fim=?, erro=? WHERE id=?',
+                            (datetime.now().isoformat(timespec='seconds'), erro, id))
+
+    def pedidos_abertos(self) -> list[dict]:
+        return [{'id': i, 'tipo': t, 'criado': c, 'inicio': s} for i, t, c, s in self._con().execute(
+            'SELECT id, tipo, criado, inicio FROM pedido WHERE fim IS NULL ORDER BY id')]
+
+    # último resultado de cada entidade (cartões do painel)
+    def registrar_resultados(self, ciclo: str, quando: datetime, resultados: list) -> None:
+        q = quando.isoformat(timespec='seconds')
+        self._con().executemany('INSERT OR REPLACE INTO resultado VALUES(?,?,?,?)', [
+            (r.entidade, ciclo, q, json.dumps({k: v for k, v in asdict(r).items() if k != 'entidade'},
+                                               ensure_ascii=False)) for r in resultados])
+
+    def ultimos_resultados(self) -> dict[str, dict]:
+        return {e: {'entidade': e, **json.loads(d), 'ciclo': c, 'quando': datetime.fromisoformat(q)}
+                for e, c, q, d in self._con().execute('SELECT ent, ciclo, quando, dados FROM resultado')}
 
     def tem_identidades(self) -> bool:
         return self._con().execute('SELECT 1 FROM ident LIMIT 1').fetchone() is not None

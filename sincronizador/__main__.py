@@ -23,8 +23,9 @@ from sincronizador.motor.agendador import (CicloEmAndamento, Perfil, Sincronizad
 from sincronizador.motor.ciclo import Resultado
 from sincronizador.motor.credencial import proteger
 from sincronizador.motor.estado import Estado
+from sincronizador.formato import numero, qtd
+from sincronizador.raiz import localizar_preset
 
-RAIZ_PRESETS = Path(__file__).resolve().parents[1] / 'presets'
 MAX_AVISOS = 20
 
 
@@ -37,14 +38,7 @@ class _Parser(argparse.ArgumentParser):
         raise _ErroUso(message)
 
 
-def numero(v, casas: int = 0) -> str:
-    """Número no formato brasileiro: ponto nos milhares, vírgula nos decimais."""
-    texto = f'{v:,.{casas}f}'
-    return texto.replace(',', '\0').replace('.', ',').replace('\0', '.')
-
-
-def _qtd(n: int, singular: str, plural: str) -> str:
-    return f'{numero(n)} {singular if n == 1 else plural}'
+_qtd = qtd
 
 
 def _contagens(lidos, alterados, inseridos, atualizados, excluidos, sempre: bool) -> list[str]:
@@ -103,8 +97,10 @@ def _perfil_criar(a) -> int:
     origem = Path(a.origem)
     if not origem.is_dir():
         raise _ErroUso(f'Pasta de origem não encontrada: {origem}')
-    if not (RAIZ_PRESETS / a.preset / 'preset.json').is_file():
-        raise _ErroUso(f'Preset "{a.preset}" não encontrado em {RAIZ_PRESETS}.')
+    try:
+        localizar_preset(a.preset)
+    except ValueError as erro:
+        raise _ErroUso(str(erro)) from None
     senha = getpass.getpass('Senha do banco: ')
     if not senha:
         raise _ErroUso('Senha vazia; o perfil não foi criado.')

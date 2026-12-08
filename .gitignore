@@ -5,3 +5,6 @@ perfis/
 __pycache__/
 .superpowers/
 *.egg-info/
+sincronizador/_chave_build.py
+build/
+dist/

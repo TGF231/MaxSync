@@ -200,16 +200,6 @@ def test_duracao_de_cada_entidade(falso):
     assert all(0.04 <= r.segundos < 5 for r in res.values())
 
 
-def test_raiz_padrao_dos_perfis_e_a_do_projeto(tmp_path, monkeypatch):
-    from sincronizador.motor import agendador
-    monkeypatch.delenv('SINC_PERFIS', raising=False)
-    monkeypatch.chdir(tmp_path)
-    projeto = Path(agendador.__file__).resolve().parents[2]
-    assert pasta_perfil('loja') == projeto / 'perfis' / 'loja'
-    monkeypatch.setenv('SINC_PERFIS', str(tmp_path / 'outra'))
-    assert pasta_perfil('loja') == tmp_path / 'outra' / 'loja'
-
-
 def test_dois_sincronizadores_no_mesmo_perfil_um_ciclo_por_vez(tmp_path, falso):
     """A trava é do perfil (arquivo ciclo.lock travado pelo sistema), não só da instância: outro Sincronizador do
     mesmo perfil, noutra thread (ou noutro processo), recebe CicloEmAndamento."""

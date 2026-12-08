@@ -23,7 +23,8 @@ from pathlib import Path
 from .ciclo import Resultado, sincronizar_entidade
 from .credencial import revelar
 from .destino import Sessao
-from .destino.upsystem import UpSystem
+from ..raiz import localizar_preset, pasta_perfis
+from .destino import TIPOS
 from .estado import Estado
 from .mapeamento import Preset, carregar_preset
 from .origem.dbf import OrigemDbf
@@ -174,14 +175,17 @@ class Perfil:
     ajustes: dict = field(default_factory=dict)
     intervalo_min: int = 5
     conferencia_diaria: str = '12:00'
+    ativo: bool = True  # sincronização automática (no intervalo); pedidos do painel rodam mesmo desligada
 
 
-PROJETO = Path(__file__).resolve().parents[2]
+def conexao_de(perfil: Perfil) -> dict:
+    """Campos de conexão do destino guardados no perfil (os nomes de `TipoDestino.campos`)."""
+    return {'servidor': perfil.servidor, 'porta': perfil.porta, 'banco': perfil.banco, 'usuario': perfil.usuario}
 
 
 def _raiz_perfis(raiz: Path | None) -> Path:
-    """Pasta dos perfis: `raiz`, senão SINC_PERFIS, senão `perfis` na pasta do projeto (não a pasta atual)."""
-    return Path(raiz) if raiz else Path(os.environ.get('SINC_PERFIS') or PROJETO / 'perfis')
+    r"""Pasta dos perfis: `raiz`, senão SINC_PERFIS, senão `perfis` na raiz do MaxSync (`C:\MaxSync\perfis`)."""
+    return Path(raiz) if raiz else Path(os.environ.get('SINC_PERFIS') or pasta_perfis())
 
 
 def pasta_perfil(nome: str, raiz: Path | None = None) -> Path:
@@ -240,11 +244,13 @@ class Sincronizador:
         self.ultimos_completos: set[str] = set()  # entidades que o último `ciclo` leu inteiras
         pasta = pasta_perfil(perfil.nome, raiz)
         pasta.mkdir(parents=True, exist_ok=True)
-        raiz_presets = raiz_presets or PROJETO / 'presets'
-        self.preset = preset or carregar_preset(raiz_presets / perfil.preset, perfil.ajustes)
+        if not preset:
+            pasta_preset = raiz_presets / perfil.preset if raiz_presets else localizar_preset(perfil.preset)
+            preset = carregar_preset(pasta_preset, perfil.ajustes)
+        self.preset = preset
         self.origem = origem or OrigemDbf(perfil.pasta_origem)
-        self.abrir_sessao = abrir_sessao or UpSystem(perfil.servidor, perfil.porta, perfil.banco, perfil.usuario,
-                                                      revelar(perfil.senha_protegida)).abrir
+        self.abrir_sessao = abrir_sessao or TIPOS[preset.destino_tipo].conectar(
+            conexao_de(perfil), revelar(perfil.senha_protegida)).abrir
         self.estado = Estado(pasta / 'estado.sqlite')
         self._executor = ThreadPoolExecutor(max_workers=max_threads)
         self._max_threads = max_threads
