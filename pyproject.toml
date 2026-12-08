@@ -6,17 +6,22 @@ build-backend = "setuptools.build_meta"
 name = "sincronizador"
 version = "0.1.0"
 requires-python = ">=3.15"
-dependencies = ["dbfread", "firebird-driver"]
+dependencies = ["dbfread", "firebird-driver", "PySide6", "pywin32"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pytest-qt", "pyinstaller"]
 
 [tool.setuptools.packages.find]
 include = ["sincronizador*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integracao: testes que usam um banco Firebird real (cópia de teste)"]
+# o faulthandler imprime como "fatal" a exceção COM 0x8001010d que o Qt gera e trata no Windows
+addopts = "-p no:faulthandler"
+markers = [
+    "integracao: testes que usam um banco Firebird real (cópia de teste)",
+    "windows: testes que dependem do Windows (serviço, DPAPI de máquina)",
+]
 filterwarnings = [
     # aviso do próprio firebird-driver (collections.abc.ByteString), fora do nosso código
     "ignore:.*ByteString.*:DeprecationWarning:firebird.driver",
