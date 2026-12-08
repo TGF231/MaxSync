@@ -1,0 +1,15 @@
+{
+  "marcas": {
+    "tabela_origem": "MARCAS",
+    "chave_origem": ["CODIGO"],
+    "campo_alteracao": "DT_UPGRADE",
+    "tabela_destino": "TB_PROD_MARCA",
+    "chave_destino": ["ID_MARCA"],
+    "depende_de": [],
+    "tipo": "cadastro",
+    "campos": [
+      {"destino": "PMAR_DESCRICAO", "origem": "DESCRICAO", "conversao": "texto", "regra": "origem_prevalece"},
+      {"destino": "PMAR_ATIVO", "origem": null, "conversao": "texto", "regra": "so_inclusao"}
+    ]
+  }
+}

@@ -4,3 +4,4 @@ perfis/
 *.FBK
 __pycache__/
 .superpowers/
+*.egg-info/
