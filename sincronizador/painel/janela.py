@@ -129,6 +129,7 @@ class JanelaPrincipal(JanelaMegUI):
         if pagina.acao:
             self.acao_primaria.setText(pagina.acao)
             self.area.posicionar_acao()
+        pagina.mostrar()
 
     def atualizar(self) -> None:
         perfil = self.perfil() if self.perfil_atual() else None

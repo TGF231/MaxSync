@@ -23,6 +23,9 @@ class Aba(QWidget):
     def atualizar(self) -> None:
         pass
 
+    def mostrar(self) -> None:
+        """A aba ficou à vista."""
+
     def executar_acao(self) -> None:
         pass
 
