@@ -59,10 +59,11 @@ class BotaoJanela(QToolButton):
                     d = QPointF(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4))
                     p.drawLine(c + d * (r + 2), c + d * m)
             else:                                                 # lua: tema claro ativo
+                r = m * 0.8
                 caminho = QPainterPath()
-                caminho.addEllipse(c, m - 2, m - 2)
+                caminho.addEllipse(c, r, r)
                 recorte = QPainterPath()
-                recorte.addEllipse(QPointF(c.x() + m / 2, c.y() - m / 2), m - 2, m - 2)
+                recorte.addEllipse(QPointF(c.x() + r * 0.55, c.y() - r * 0.45), r * 0.8, r * 0.8)
                 p.drawPath(caminho.subtracted(recorte))
         elif self.tipo == "minimizar":
             p.drawLine(QPointF(c.x() - m, c.y()), QPointF(c.x() + m, c.y()))

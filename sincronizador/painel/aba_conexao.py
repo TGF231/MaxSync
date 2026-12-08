@@ -37,6 +37,7 @@ def _sem_senha(texto: str, *senhas: str) -> str:
 class AbaConexao(Aba):
     rotulo = 'Conexão'
     acao = 'Salvar'
+    rolar = True
 
     def __init__(self, janela):
         super().__init__(janela)
@@ -92,9 +93,10 @@ class AbaConexao(Aba):
         self.iniciar_servico.clicked.connect(lambda: self._servico(windows.iniciar))
         self.parar_servico = QPushButton('Parar')
         self.parar_servico.clicked.connect(lambda: self._servico(windows.parar))
-        linha_servico.addWidget(self.estado_servico, 1)
+        linha_servico.addWidget(self.estado_servico)          # botões junto do estado, longe da ação flutuante
         linha_servico.addWidget(self.iniciar_servico)
         linha_servico.addWidget(self.parar_servico)
+        linha_servico.addStretch(1)
         self.lay.addLayout(linha_servico)
         self.lay.addStretch(1)
         self._montar_destino()
