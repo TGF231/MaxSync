@@ -1,11 +1,12 @@
 """Aba Sincronização: um cartão por cadastro com o último resultado; intervalo, automático e os pedidos."""
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QSpinBox, QVBoxLayout, QWidget)
 
 from sincronizador.formato import qtd
 from sincronizador.motor.agendador import Sincronizador
 from sincronizador.painel.aba import Aba
 from sincronizador.painel.megui import tema
+from sincronizador.painel.megui.dialogo import avisar, perguntar
 from sincronizador.painel.megui.tema_tokens import LAYOUT
 from sincronizador.painel.trabalho import Tarefa, rodar_ciclo_no_painel
 from sincronizador.raiz import pasta_perfis
@@ -80,7 +81,7 @@ class Cartao(QFrame):
         self.religar.setVisible(interrompido)
 
     def _ver_todos(self) -> None:
-        QMessageBox.information(self, 'Avisos', '\n'.join(self._todos))
+        avisar(self, 'Avisos', '\n'.join(self._todos))
 
 
 class AbaSincronizacao(Aba):
@@ -208,10 +209,9 @@ class AbaSincronizacao(Aba):
         self._pedir('completa', completa=True)
 
     def _religar(self, nome: str) -> None:
-        resposta = QMessageBox.question(
+        if perguntar(
             self, 'Religar sem recuperar',
             f'O ciclo de {nome} foi interrompido durante a gravação. Religar sem recuperar pode duplicar cadastros '
-            'que já foram gravados no destino. Continuar?')
-        if resposta == QMessageBox.StandardButton.Yes:
+            'que já foram gravados no destino. Continuar?'):
             self.janela.estado().limpar_gravando(nome)
             self.atualizar()

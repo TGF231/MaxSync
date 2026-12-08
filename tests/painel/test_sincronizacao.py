@@ -1,7 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtWidgets import QMessageBox
+from sincronizador.painel import aba_sincronizacao
 
 from sincronizador.motor.agendador import carregar_perfil
 from sincronizador.motor.ciclo import Resultado
@@ -86,9 +86,9 @@ def test_religar_pede_confirmacao(qtbot, criar_perfil, monkeypatch):
     aba.atualizar()
     cartao = aba.cartoes['produtos']
     assert cartao.religar.isVisible() or not cartao.religar.isHidden()
-    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.StandardButton.No)
+    monkeypatch.setattr(aba_sincronizacao, 'perguntar', lambda *a, **k: False)
     cartao.religar.click()
     assert 'produtos' in j.estado().gravando()
-    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(aba_sincronizacao, 'perguntar', lambda *a, **k: True)
     cartao.religar.click()
     assert 'produtos' not in j.estado().gravando()

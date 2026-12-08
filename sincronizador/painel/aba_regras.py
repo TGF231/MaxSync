@@ -3,6 +3,7 @@
 Grava só o que difere do preset em `perfil.ajustes['parametros']`; parâmetro sem descrição não aparece."""
 import copy
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QScrollArea,
                                QSpinBox, QVBoxLayout, QWidget)
 
@@ -33,6 +34,7 @@ class AbaRegras(Aba):
         miolo.setContentsMargins(0, 0, 0, LAYOUT['acaoFlutuante']['reservaFim'])
         self.form = QFormLayout()
         self.form.setSpacing(tema.esp(3))
+        self.form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         miolo.addLayout(self.form)
         self.mensagem = QLabel()
         self.mensagem.setProperty('role', 'info')
@@ -64,6 +66,9 @@ class AbaRegras(Aba):
             rotulo = QLabel(desc['rotulo'])
             rotulo.setProperty('role', 'rotuloCampo')
             rotulo.setWordWrap(True)
+            largura = LAYOUT['painelContexto']['min']          # coluna de rótulos única; altura cabe o texto
+            rotulo.setFixedWidth(largura)
+            rotulo.setMinimumHeight(rotulo.heightForWidth(largura))
             self.form.addRow(rotulo, campo)
             if desc.get('ajuda'):
                 ajuda = QLabel(desc['ajuda'])
