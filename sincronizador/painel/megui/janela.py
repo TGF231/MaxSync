@@ -6,10 +6,11 @@ que mantêm o Aero Snap. `<ESCOTILHA>=1` no ambiente devolve a moldura nativa
 (a barra continua desenhando título e contexto, sem os botões de janela).
 """
 
+import math
 import os
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QPushButton, QStackedWidget,
                                QStyle, QStyleOptionToolButton, QTabBar,
@@ -22,7 +23,7 @@ BORDA_REDIM = tema.esp(1) + tema.esp("meio")   # faixa de 6px nas bordas
 
 
 class BotaoJanela(QToolButton):
-    """Minimizar, maximizar, fechar: fundo pelo QSS, traço pintado no tema."""
+    """Tema, minimizar, maximizar, fechar: fundo pelo QSS, traço pintado no tema."""
 
     def __init__(self, tipo, rotulo, parent=None):
         super().__init__(parent)
@@ -50,7 +51,20 @@ class BotaoJanela(QToolButton):
         p.setPen(QPen(QColor(cor), 1.0))
         c = QPointF(self.width() / 2, self.height() / 2)
         m = tema.esp(1) + 1                                    # meio-lado de 10px
-        if self.tipo == "minimizar":
+        if self.tipo == "tema":
+            if tema.e_escuro():                                   # sol: tema escuro ativo
+                r = m / 2
+                p.drawEllipse(c, r, r)
+                for k in range(8):
+                    d = QPointF(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4))
+                    p.drawLine(c + d * (r + 2), c + d * m)
+            else:                                                 # lua: tema claro ativo
+                caminho = QPainterPath()
+                caminho.addEllipse(c, m - 2, m - 2)
+                recorte = QPainterPath()
+                recorte.addEllipse(QPointF(c.x() + m / 2, c.y() - m / 2), m - 2, m - 2)
+                p.drawPath(caminho.subtracted(recorte))
+        elif self.tipo == "minimizar":
             p.drawLine(QPointF(c.x() - m, c.y()), QPointF(c.x() + m, c.y()))
         elif self.tipo == "maximizar":
             p.drawRect(QRectF(c.x() - m + 0.5, c.y() - m + 0.5, 2 * m - 1, 2 * m - 1))
@@ -89,6 +103,10 @@ class BarraTitulo(QWidget):
         lay.addWidget(self.busca)
 
         self.botoes = []
+        b = BotaoJanela("tema", janela.rotulo_tema(), self)
+        b.clicked.connect(janela.alternar_tema)
+        lay.addWidget(b)
+        self.botoes.append(b)
         if not nativa:
             for tipo, rotulo, acao in (("minimizar", "Minimizar", janela.showMinimized),
                                        ("maximizar", "Maximizar", janela.alternar_maximizar),
@@ -167,7 +185,9 @@ class AreaConteudo(QWidget):
 
 
 class JanelaMegUI(QMainWindow):
-    """Janela base: chame adicionar_aba() e ligue `acao_primaria`."""
+    """Janela base: chame adicionar_aba() e ligue `acao_primaria`; `tema_trocado(escuro)` avisa a troca de tema."""
+
+    tema_trocado = Signal(bool)
 
     def __init__(self, app_nome, versao, escotilha="MEGUI_BARRA_NATIVA"):
         super().__init__()
@@ -231,7 +251,19 @@ class JanelaMegUI(QMainWindow):
         tema.definir_escuro(escuro)
         QApplication.instance().setStyleSheet(tema.folha_estilo())
         tema.brilho_acao(self.acao_primaria)
+        botao = self.barra.botoes[0]
+        botao.setToolTip(self.rotulo_tema())
+        botao.setAccessibleName(self.rotulo_tema())
+        botao.update()
         self.ao_trocar_tema()
+
+    @staticmethod
+    def rotulo_tema():
+        return "Tema claro" if tema.e_escuro() else "Tema escuro"
+
+    def alternar_tema(self):
+        self.aplicar_tema(not tema.e_escuro())
+        self.tema_trocado.emit(tema.e_escuro())
 
     def ao_trocar_tema(self):
         """Gancho: repinte aqui o que o QSS não alcança (cor de item, sombra)."""
