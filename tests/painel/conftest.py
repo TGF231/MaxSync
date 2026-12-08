@@ -17,6 +17,7 @@ def raiz_maxsync(tmp_path, monkeypatch, qapp):
 @pytest.fixture
 def criar_perfil(raiz_maxsync):
     def criar(nome='loja', **extra):
+        (raiz_maxsync / 'dbf').mkdir(exist_ok=True)
         dados = dict(nome=nome, pasta_origem=raiz_maxsync / 'dbf', servidor='localhost', porta=3050,
                      banco=r'C:\Dados\X.FDB', usuario='SYSDBA', senha_protegida='m1:x',
                      preset='autosys_autopecas')

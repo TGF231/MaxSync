@@ -36,3 +36,16 @@ def localizar_preset(nome: str) -> Path:
         if destino and (pasta / 'preset.json').is_file() and _destino(pasta).split('_')[0] == destino:
             return pasta
     raise ValueError(f'Preset "{nome}" não encontrado em {", ".join(map(str, pastas_presets()))}.')
+
+
+def presets_disponiveis() -> list[tuple[str, str]]:
+    """(pasta, nome para a tela) de cada preset instalado, sem repetir a mesma pasta."""
+    vistos: dict[str, str] = {}
+    for base in pastas_presets():
+        if not base.is_dir():
+            continue
+        for pasta in sorted(base.iterdir()):
+            arquivo = pasta / 'preset.json'
+            if pasta.name not in vistos and arquivo.is_file():
+                vistos[pasta.name] = json.loads(arquivo.read_text(encoding='utf-8')).get('nome', pasta.name)
+    return list(vistos.items())
