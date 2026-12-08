@@ -47,6 +47,7 @@ class Nucleo:
         self._relogio, self._fabrica = relogio, fabrica
         self._abertos: dict[str, _Perfil] = {}
         self._em_voo: dict[str, Future] = {}
+        self._vistos: set[str] = set()
         self._pool = ThreadPoolExecutor(thread_name_prefix='perfil')
         configurar_log(self.raiz)
 
@@ -83,7 +84,11 @@ class Nucleo:
             aberto = None
         if not aberto:
             perfil = carregar_perfil(nome, self.perfis)
+            primeira = nome not in self._vistos
             aberto = self._abertos[nome] = _Perfil(self._fabrica(perfil, raiz=self.perfis), mtime)
+            if primeira:  # serviço que caiu no meio de um pedido: ele volta para a fila
+                aberto.sinc.estado.reabrir_pedidos()
+                self._vistos.add(nome)
             log.info('Perfil "%s" aberto.', nome)
         return aberto
 

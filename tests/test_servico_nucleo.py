@@ -134,3 +134,14 @@ def test_perfil_quebrado_nao_derruba_os_outros(amb):
     assert _sinc('boa').chamadas == [(False, False)]
     log = (raiz / 'logs' / 'servico.log').read_text(encoding='utf-8')
     assert 'ruim' in log
+
+
+def test_pedido_iniciado_antes_de_cair_volta(amb):
+    raiz, relogio, perfil, nucleo = amb
+    perfil(ativo=False)
+    e = Estado(raiz / 'perfis' / 'loja' / 'estado.sqlite')
+    e.pedir('sincronizar')
+    e.proximo_pedido()  # o serviço anterior começou e caiu
+    e.close()
+    nucleo.passo(esperar=True)
+    assert _sinc().chamadas == [(False, False)]
