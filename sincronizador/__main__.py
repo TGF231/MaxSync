@@ -23,6 +23,7 @@ from sincronizador.motor.agendador import (CicloEmAndamento, Perfil, Sincronizad
 from sincronizador.motor.ciclo import Resultado
 from sincronizador.motor.credencial import proteger
 from sincronizador.motor.estado import Estado
+from sincronizador.formato import numero, qtd
 from sincronizador.raiz import localizar_preset
 
 MAX_AVISOS = 20
@@ -37,14 +38,7 @@ class _Parser(argparse.ArgumentParser):
         raise _ErroUso(message)
 
 
-def numero(v, casas: int = 0) -> str:
-    """Número no formato brasileiro: ponto nos milhares, vírgula nos decimais."""
-    texto = f'{v:,.{casas}f}'
-    return texto.replace(',', '\0').replace('.', ',').replace('\0', '.')
-
-
-def _qtd(n: int, singular: str, plural: str) -> str:
-    return f'{numero(n)} {singular if n == 1 else plural}'
+_qtd = qtd
 
 
 def _contagens(lidos, alterados, inseridos, atualizados, excluidos, sempre: bool) -> list[str]:
