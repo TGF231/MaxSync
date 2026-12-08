@@ -1,22 +1,16 @@
 """Pedido da senha do dia antes de abrir o painel (e de alterar correspondência e regras)."""
 from datetime import date
 
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QLabel, QLineEdit
 
 from sincronizador.acesso import senha_valida
-from sincronizador.painel.megui import tema
+from sincronizador.painel.megui.dialogo import DialogoMegUI
 
 
-class DialogoSenha(QDialog):
+class DialogoSenha(DialogoMegUI):
     def __init__(self, hoje: date, parent=None):
-        super().__init__(parent)
+        super().__init__('Acesso ao painel', parent)
         self._hoje = hoje
-        self.setWindowTitle('MaxSync')
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(tema.esp(6), tema.esp(6), tema.esp(6), tema.esp(6))
-        lay.setSpacing(tema.esp(3))
-        titulo = QLabel('Acesso ao painel')
-        titulo.setProperty('role', 'titulo')
         rotulo = QLabel('Senha de acesso')
         rotulo.setProperty('role', 'rotuloCampo')
         self.campo = QLineEdit()
@@ -25,19 +19,9 @@ class DialogoSenha(QDialog):
         self.erro = QLabel()
         self.erro.setProperty('role', 'erro')
         self.erro.hide()
-        entrar = QPushButton('Entrar')
-        entrar.setProperty('role', 'acaoPrimaria')
-        entrar.setDefault(True)
-        entrar.clicked.connect(self.confirmar)
-        cancelar = QPushButton('Cancelar')
-        cancelar.clicked.connect(self.reject)
-        botoes = QHBoxLayout()
-        botoes.addStretch(1)
-        botoes.addWidget(cancelar)
-        botoes.addWidget(entrar)
-        for w in (titulo, rotulo, self.campo, self.erro):
-            lay.addWidget(w)
-        lay.addLayout(botoes)
+        for w in (rotulo, self.campo, self.erro):
+            self.corpo.addWidget(w)
+        self.botoes(('Cancelar', self.reject, False), ('Entrar', self.confirmar, True))
 
     def confirmar(self) -> None:
         if senha_valida(self.campo.text(), self._hoje):

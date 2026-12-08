@@ -1,7 +1,7 @@
 """Aba Conexão: preset, pasta de origem, destino (campos do tipo de destino), senha, adotar e o serviço."""
 from pathlib import Path
 
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton)
 
 from sincronizador.motor import credencial
@@ -9,6 +9,7 @@ from sincronizador.motor.agendador import Perfil, Sincronizador, conexao_de, pas
 from sincronizador.motor.destino import TIPOS
 from sincronizador.motor.mapeamento import carregar_preset
 from sincronizador.painel.aba import Aba
+from sincronizador.painel.megui.dialogo import perguntar
 from sincronizador.painel.trabalho import Tarefa
 from sincronizador.raiz import localizar_preset, pasta_perfis, presets_disponiveis
 from sincronizador.servico import windows
@@ -218,10 +219,8 @@ class AbaConexao(Aba):
         perfil = self.janela.perfil()
         if perfil is None:
             return self._avisar('Salve o perfil antes de adotar o banco.', 'erro')
-        resposta = QMessageBox.question(
-            self, 'Adotar banco em uso',
-            'Ligar os cadastros da origem aos que o destino já tem? Nada é gravado no destino.')
-        if resposta != QMessageBox.StandardButton.Yes:
+        if not perguntar(self, 'Adotar banco em uso',
+                         'Ligar os cadastros da origem aos que o destino já tem? Nada é gravado no destino.'):
             return
         self._avisar('Adotando o banco em uso…')
 
