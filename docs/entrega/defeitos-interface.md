@@ -11,3 +11,13 @@ Capturas feitas com o painel montado como o `app.py` monta (perfil de teste), 12
 | 5 | Animações quebrando o layout | Trocar de aba desloca as abas vizinhas em 1px (a aba ativa fica 1px mais larga ao ganhar negrito) | `tema.py:263` muda o peso da fonte em `:selected` | Largura da aba calculada pelo texto em negrito para todas (o rótulo não muda a largura ao ser selecionado) |
 
 Não há `QPropertyAnimation` no painel; o salto visto é o do item 5. Se o usuário vir outro movimento, registrar aqui.
+
+## Situação após a fase 1 (branch `v2-interface`)
+
+| # | Situação | Commit |
+|---|---|---|
+| 1 | Resolvido: `DialogoMegUI`, `perguntar()`, `avisar()` no kit; nenhum `QMessageBox` no painel | fix(megui): diálogos sem moldura nativa |
+| 2 | Resolvido: marca desenhada pelos tokens (`painel/marca.py`), `.ico` gerado no build | feat: ícone do MaxSync |
+| 3 | Resolvido: lua/sol antes do minimizar, tema salvo em QSettings | feat(megui): botão de tema |
+| 4 | Resolvido: margem lateral `esp(4)`, Conexão com rolagem e botões do serviço junto do estado, rótulos das Regras inteiros | fix(painel): margens |
+| 5 | Resolvido: `FaixaAbas` com largura fixa pelo negrito | fix(megui): aba selecionada |
