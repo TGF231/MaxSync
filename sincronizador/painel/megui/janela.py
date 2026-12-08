@@ -10,7 +10,7 @@ import math
 import os
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QPushButton, QStackedWidget,
                                QStyle, QStyleOptionToolButton, QTabBar,
@@ -73,6 +73,21 @@ class BotaoJanela(QToolButton):
             p.drawLine(QPointF(c.x() - m, c.y() - m), QPointF(c.x() + m, c.y() + m))
             p.drawLine(QPointF(c.x() + m, c.y() - m), QPointF(c.x() - m, c.y() + m))
         p.end()
+
+
+class FaixaAbas(QTabBar):
+    """Abas com largura do rótulo em negrito: a aba selecionada não engorda e não empurra as vizinhas."""
+
+    def tabSizeHint(self, indice):
+        tam = super().tabSizeHint(indice)
+        negrito = QFont(self.font())
+        negrito.setWeight(QFont.Weight(tema.PESO_FORTE))
+        largura = QFontMetrics(negrito).horizontalAdvance(self.tabText(indice)) + 2 * tema.esp(4) + 2
+        tam.setWidth(largura)
+        return tam
+
+    def minimumTabSizeHint(self, indice):
+        return self.tabSizeHint(indice)
 
 
 class BarraTitulo(QWidget):
@@ -204,7 +219,7 @@ class JanelaMegUI(QMainWindow):
         lay.setSpacing(0)
 
         self.barra = BarraTitulo(self, app_nome, self.nativa)
-        self.abas = QTabBar()
+        self.abas = FaixaAbas()
         self.abas.setExpanding(False)
         self.abas.setDrawBase(False)
         faixa = QWidget()

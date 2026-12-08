@@ -43,3 +43,18 @@ def test_tema_salvo_volta_na_abertura(qtbot, qapp, tmp_path, monkeypatch):
     assert modulo.tema_salvo() is True
     modulo.salvar_tema(False)
     assert modulo.tema_salvo() is False
+
+
+def test_trocar_aba_nao_mexe_nas_vizinhas(qtbot, qapp):
+    from PySide6.QtWidgets import QLabel
+    j = _janela(qtbot, qapp)
+    for rotulo in ('Sincronização', 'Correspondência', 'Regras', 'Histórico', 'Conexão'):
+        j.adicionar_aba(rotulo, QLabel(rotulo))
+    j.resize(1200, 760); j.show()
+    larguras = None
+    for i in [0, 1, 2, 3, 4, 0]:
+        j.abas.setCurrentIndex(i)
+        qapp.processEvents()
+        atual = [j.abas.tabRect(k).getRect() for k in range(j.abas.count())]
+        assert larguras is None or atual == larguras, i
+        larguras = atual
