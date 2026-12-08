@@ -1,4 +1,5 @@
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Any, Callable, Protocol
 
 
 class RegistroRecusado(RuntimeError):
@@ -39,3 +40,33 @@ class Sessao(Protocol):
     def rollback(self) -> None: ...
 
     def fechar(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class CampoConexao:
+    nome: str
+    rotulo: str
+    padrao: str = ''
+
+
+@dataclass(frozen=True)
+class TipoDestino:
+    """Um tipo de destino: os campos de conexão que a tela pede e como conectar.
+
+    `conectar(conexao, senha)` devolve um objeto com `abrir(somente_leitura=False) -> Sessao` e `testar() -> str`."""
+    nome: str
+    rotulo: str
+    campos: list[CampoConexao]
+    conectar: Callable[[dict, str], Any]
+
+
+def _upsystem(conexao: dict, senha: str):
+    from .upsystem import UpSystem
+    return UpSystem(conexao['servidor'], int(conexao['porta']), conexao['banco'], conexao['usuario'], senha)
+
+
+TIPOS: dict[str, TipoDestino] = {
+    'upsystem_fb5': TipoDestino('upsystem_fb5', 'UpSystem (Firebird 5)', [
+        CampoConexao('servidor', 'Servidor', 'localhost'), CampoConexao('porta', 'Porta', '3050'),
+        CampoConexao('banco', 'Banco de dados'), CampoConexao('usuario', 'Usuário', 'SYSDBA')], _upsystem),
+}

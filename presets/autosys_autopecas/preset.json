@@ -1,5 +1,7 @@
 {
   "nome": "Autosys Autopeças",
+  "origem": {"tipo": "autosys_dbf"},
+  "destino": {"tipo": "upsystem_fb5"},
   "parametros": {
     "empresa": 1,
     "local": 1,
