@@ -60,6 +60,7 @@ class Preset:
     regras: ModuleType
     origem_tipo: str = 'autosys_dbf'
     destino_tipo: str = 'upsystem_fb5'
+    parametros_tela: dict = field(default_factory=dict)
 
 
 _CHAVES_AJUSTE_CAMPO = {'ligado', 'regra', 'conversao', 'params', 'origem'}
@@ -139,7 +140,8 @@ def _carregar_base(pasta: Path, visitadas: tuple[Path, ...]) -> Preset:
         raise ValueError(f'Preset "{pasta.name}" não tem regras.py nem pai que o tenha.')
     origem_tipo = meta.get('origem', {}).get('tipo') or (pai.origem_tipo if pai else 'autosys_dbf')
     destino_tipo = meta.get('destino', {}).get('tipo') or (pai.destino_tipo if pai else 'upsystem_fb5')
-    return Preset(meta.get('nome', pasta.name), entidades, parametros, regras, origem_tipo, destino_tipo)
+    tela = {**(pai.parametros_tela if pai else {}), **meta.get('parametros_tela', {})}
+    return Preset(meta.get('nome', pasta.name), entidades, parametros, regras, origem_tipo, destino_tipo, tela)
 
 
 def _aplicar_ajustes(preset: Preset, ajustes: dict) -> None:

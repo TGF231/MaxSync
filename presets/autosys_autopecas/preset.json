@@ -13,5 +13,18 @@
                              "CONTROLE4", "CONTROLE5"],
     "barras_nao_igual_codigo_interno": true,
     "barras_ignorar_zeros": false
+  },
+  "parametros_tela": {
+    "separador_referencia": {"rotulo": "Separador da referência", "tipo": "texto",
+                             "ajuda": "Texto entre os códigos que formam a referência do produto."},
+    "barras_ignorar_zeros": {"rotulo": "Ignorar zeros à esquerda do código de barras", "tipo": "sim_nao",
+                             "ajuda": "Ligado: 000789 e 789 viram o mesmo código de barras."},
+    "barras_nao_igual_codigo_interno": {"rotulo": "Código de barras não pode repetir o código interno",
+                                        "tipo": "sim_nao",
+                                        "ajuda": "Ligado: descarta o código de barras igual ao código de outro produto."},
+    "codigos_nao_similar": {"rotulo": "Códigos que não são similares", "tipo": "lista",
+                            "ajuda": "Um por linha. Esses códigos nunca ligam dois produtos como similares."},
+    "campos_codigo_barras": {"rotulo": "Campos do Autosys lidos como código de barras", "tipo": "lista",
+                             "ajuda": "Um campo por linha, na ordem de prioridade."}
   }
 }
