@@ -40,6 +40,8 @@ def comando_iscc(iscc: str, ver: str, dist: Path) -> list[str]:
 def main() -> None:
     dist = PROJETO / 'dist'
     gerar_chave()
+    subprocess.run([sys.executable, '-m', 'ferramentas.gerar_icone', str(PROJETO / 'build' / 'maxsync.ico')],
+                   check=True, cwd=PROJETO)
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', str(dist),
                     '--workpath', str(PROJETO / 'build'), str(PROJETO / 'ferramentas' / 'MaxSync.spec')],
                    check=True, cwd=PROJETO)

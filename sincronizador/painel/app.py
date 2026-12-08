@@ -77,11 +77,17 @@ class Aplicativo:
         self.app.quit()
 
 
-def main() -> int:
-    app = QApplication(sys.argv)
+def configurar(app: QApplication) -> None:
+    from sincronizador.painel import marca
     app.setApplicationName('MaxSync')
     app.setQuitOnLastWindowClosed(False)
     tema.iniciar(app, tema_salvo())
+    app.setWindowIcon(marca.icone_app())
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    configurar(app)
     aplicativo = Aplicativo(app)
     if '--abrir' in sys.argv:
         aplicativo.abrir()

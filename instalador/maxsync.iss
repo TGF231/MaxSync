@@ -1,4 +1,4 @@
-; Instalador do MaxSync. Compilar por `python ferramentas/empacotar.py`, que passa /DVersao e /DDist.
+﻿; Instalador do MaxSync. Compilar por `python ferramentas/empacotar.py`, que passa /DVersao e /DDist.
 #ifndef Versao
   #define Versao "0.0.0"
 #endif
@@ -19,6 +19,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=MaxSync-{#Versao}-instalador
 UninstallDisplayIcon={app}\MaxSync.exe
+SetupIconFile=..\build\maxsync.ico
 CloseApplications=yes
 WizardStyle=modern
 

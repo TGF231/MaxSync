@@ -1,6 +1,6 @@
 """Ícone na área de notificação: cor pelo estado dos perfis; menu Abrir painel, Sincronizar agora, Sair."""
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from sincronizador.painel.megui import tema
@@ -24,14 +24,14 @@ def estado_bandeja(resultados_por_perfil: list[dict[str, dict]], servico: str) -
 def icone(estado: str) -> QIcon:
     p = tema.atual()
     cor = {'ok': p.ok, 'aviso': p.warn, 'erro': p.bad, 'parado': p.ink3}[estado]
+    from sincronizador.painel import marca
     lado = tema.esp(8)
-    imagem = QPixmap(lado, lado)
-    imagem.fill(Qt.GlobalColor.transparent)
+    imagem = QPixmap.fromImage(marca.pintar(lado))
     pintor = QPainter(imagem)
     pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pintor.setPen(Qt.PenStyle.NoPen)
+    pintor.setPen(QPen(QColor(p.surface), lado * 0.06))       # contorno separa o selo do quadrado
     pintor.setBrush(QColor(cor))
-    pintor.drawEllipse(QRectF(lado * 0.1, lado * 0.1, lado * 0.8, lado * 0.8))
+    pintor.drawEllipse(QRectF(lado * 0.52, lado * 0.52, lado * 0.44, lado * 0.44))
     pintor.end()
     return QIcon(imagem)
 

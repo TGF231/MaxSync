@@ -3,6 +3,7 @@
 from pathlib import Path
 
 PROJETO = Path(SPECPATH).parent
+ICONE = str(PROJETO / 'build' / 'maxsync.ico')   # gerado por empacotar.py
 FONTES = str(PROJETO / 'sincronizador' / 'painel' / 'megui' / 'fontes')
 # regras.py dos presets é carregado do disco e importa estes módulos por conta própria
 OCULTOS = ['sincronizador._chave_build', 'sincronizador.motor.ciclo', 'sincronizador.motor.contexto',
@@ -15,8 +16,8 @@ servico = Analysis([str(PROJETO / 'sincronizador' / 'servico' / '__main__.py')],
 
 # o painel lê C:\MaxSync\perfis, que só Administradores e SYSTEM abrem: roda elevado
 exe_painel = EXE(PYZ(painel.pure), painel.scripts, [], exclude_binaries=True, name='MaxSync', console=False,
-                 uac_admin=True)
+                 uac_admin=True, icon=ICONE)
 exe_servico = EXE(PYZ(servico.pure), servico.scripts, [], exclude_binaries=True, name='MaxSyncServico',
-                  console=True)
+                  console=True, icon=ICONE)
 
 COLLECT(exe_painel, painel.binaries, painel.datas, exe_servico, servico.binaries, servico.datas, name='MaxSync')
