@@ -1,4 +1,6 @@
-# Motor do Sincronizador — decisões tomadas durante a execução
+# Sincronizador / MaxSync — decisões tomadas durante a execução
+
+## Motor
 
 Branch `motor`, 40c9a4f..60b214e. Cada linha: decisão — motivo — custo se estiver errada. As linhas "Note" são pontos para o usuário confirmar.
 
@@ -75,3 +77,48 @@ Branch `motor`, 40c9a4f..60b214e. Cada linha: decisão — motivo — custo se e
 - Ruling: N4 preset sem identificar mantém o marcador e falha a entidade; nova opção CLI --religar <entidade> limpa por decisão explícita — baixo
 - Ruling: N5 conferência completa por entidade (último sucesso + última tentativa; tentativa no máximo a cada 1 h) — baixo
 - Ruling: N6 passo de "sumiu da origem" pulado se a leitura foi curta ou se somem > 10% do espelho — baixo
+
+## Serviço e painel (MaxSync)
+
+Branch `maxsync`, a partir de 432e8ec. Mesmo formato.
+
+- Task 1: Ruling: pytest -p no:faulthandler — o faulthandler imprime como fatal a exceção COM 0x8001010d tratada pelo Qt — se mascarar uma queda real, o teste ainda falha pelo código de saída
+- Task 2: Ruling: removido test_raiz_padrao_dos_perfis_e_a_do_projeto (agendador) — o spec move a raiz padrão para C:\MaxSync\perfis; coberto por test_raiz_padrao_e_variavel — nenhum
+- Task 3: Ruling: DPAPI de máquina por ctypes (módulo credencial já existente), não win32crypt — mesma API, sem dependência nova no motor — nenhum
+- Task 4: Ruling: historico mantém limite=500 por padrão (plano dizia 200) — chamadores existentes; o painel passa a página explícita — nenhum
+- Task 4: Ruling: acrescentados devolver_pedido e reabrir_pedidos — o pedido que encontra ciclo em andamento volta à fila (Review Focus 1) e o iniciado por um serviço que caiu não fica aberto para sempre — nenhum
+- Task 5: Ruling: Nucleo.passo(esperar=False) e uma thread por perfil — um ciclo longo de um perfil não atrasa os outros nem os pedidos; testes usam esperar=True — nenhum
+- Task 5: Ruling: Perfil.ativo=False desliga só o ciclo agendado; pedidos do painel rodam — 'Sincronizar agora' com automático desligado deve funcionar — nenhum
+- Task 6: Ruling: verificação manual install/start adiada para a Task 13 (instalador) — registrar serviço exige elevação e mexe no sistema fora do repositório; o exe congelado é o que vai para o cliente — se o invólucro falhar só aparece na Task 13
+- Task 7: Ruling: numero()/qtd movidos para sincronizador/formato.py já na Task 7 (plano: Task 10) — o rodapé precisa — nenhum
+- Task 7: Ruling: abas por registro (painel/abas.py FABRICAS) com base Aba(carregar/atualizar/acao/executar_acao); ação primária muda com a aba — uma só ação de acento por tela (lei MegUI) — nenhum
+- Task 8: Ruling: sem aviso 'fora do servidor' — o único tipo de origem é DBF, que sempre roda no servidor (decisão do usuário); entra quando houver origem em servidor de banco — nenhum hoje
+- Task 8: Ruling: campos de TipoDestino gravam nos atributos de conexão do Perfil (servidor, porta, banco, usuario) — destino novo com outros campos exigirá estender o Perfil — retrabalho pequeno
+- Task 9: Ruling: rodar_ciclo_no_painel(perfil, raiz, fabrica, **opcoes) em vez de (sinc, **opcoes) — o painel cria e fecha o Sincronizador na thread do ciclo; testável com fábrica falsa — nenhum
+- Task 11: Ruling: exemplos() escrito antes do teste (TDD invertido nesse passo) — cobertura veio logo depois em test_exemplos — custo: teste pode estar moldado ao código
+- Task 11: Ruling: ajustes_de omitido; edições gravam perfil.ajustes direto — YAGNI — custo: refatorar se outra aba precisar
+- Task 11: Ruling: parâmetros de conversão não editáveis na grade (só tooltip) — escopo — custo: editar no preset
+- Task 11: Ruling: sem exemplos para cadastros-lista; linha de destino achada pela última coluna da chave = id — simplificação — custo: exemplo vazio em chaves exóticas
+- Task 11: Ruling: senha do dia exigida ao abrir o painel, não a cada edição — spec fala de acesso ao painel — custo: edição sem nova senha
+- Task 11: Ruling: exemplos só carregam com a aba à vista (Aba.mostrar) — evita conexão a cada troca de perfil — custo: nenhum
+- Task 12: Ruling: Preset ganhou parametros_tela (herdado do pai) em vez de a aba ler preset.json — herança de preset já é do carregador — custo: nenhum
+- Task 12: Ruling: notas "casar pessoa pelo nome", "Autosys vazio apaga o destino" e "formato do código do suplente" não são parâmetros do preset hoje; ficaram fora do formulário (o vazio que apaga já se ajusta pela regra do campo na aba Correspondência) — brief manda não mudar o motor — custo: usuário não liga/desliga essas três pela tela
+- Task 12: Ruling: expostos separador_referencia, barras_ignorar_zeros, barras_nao_igual_codigo_interno, codigos_nao_similar, campos_codigo_barras; lista = um item por linha; valor igual ao preset sai dos ajustes — custo: nenhum
+- Task 13: Ruling: um só MaxSync.spec com os dois executáveis num COLLECT (dist/MaxSync) em vez de dois .spec — evita duplicar Python/bibliotecas na pasta instalada — custo: nenhum
+- Task 13: Ruling: congelado, os presets que vêm com o programa ficam ao lado do executável (raiz.pastas_presets usa sys.executable) — achado pelo teste do exe congelado com MAXSYNC_RAIZ fora de C:\MaxSync — custo: nenhum
+- Task 13: Ruling: verificação automática no lugar da manual: test_empacotado roda o MaxSyncServico.exe congelado num ciclo real numa cópia SINC_TESTE_ e procura a senha em texto na raiz (nada); MaxSync.exe abre sem cair. Instalar de verdade (C:\MaxSync, serviço com a conta e senha do administrador, icacls, desinstalar) fica para o usuário: exige digitar senha de conta do Windows e mexe no sistema — custo: instalador real não exercitado por mim
+- Task 13: Ruling: fbclient.dll continua lido de C:\Program Files\Firebird\Firebird_5_0 (não vai no instalador) — servidor do cliente já tem o Firebird 5 — custo: máquina sem Firebird 5 no caminho padrão não conecta
+- Task 13: Ruling (pedido do usuário, substitui as duas sobre a conta do serviço): serviço instalado como LocalSystem, sem página de conta/senha no instalador; a aba Conexão recusa pasta de origem na rede (UNC ou unidade mapeada), que o SYSTEM não enxerga — o usuário achou ruim pedir admin e senha; perfis já davam acesso ao SYSTEM e a DPAPI é de máquina — custo: Autosys em outra máquina exige instalar o MaxSync lá (ou trocar a conta do serviço à mão no services.msc)
+- Final: Ruling: painel pede elevação (requireAdministrator) e abre no logon por tarefa agendada com privilégio mais alto, no lugar do atalho em Inicializar — perfis só abrem para Administradores/SYSTEM e o painel sem elevação não os leria — custo: UAC pergunta ao abrir o painel pelo menu
+- Final: fixed perfil quebrado logava o mesmo erro a cada 5 s — test_perfil_quebrado_loga_o_erro_uma_vez RED→GREEN
+
+### Aceitação do MaxSync (spec §8)
+
+| Critério | Evidência |
+|---|---|
+| Serviço sincroniza sem ninguém logado, no intervalo | `test_servico_nucleo::test_roda_no_intervalo`; `test_empacotado::test_servico_empacotado_sincroniza_copia` (MaxSyncServico.exe congelado, ciclo real numa cópia `SINC_TESTE_`). Instalação real numa máquina limpa: **pendente, feita pelo usuário** |
+| Painel só abre com a senha do dia (aceita ontem/amanhã) | `test_acesso` (3 testes), `test_base::test_senha_errada_nao_abre`, `test_senha_do_dia_abre` |
+| "Sincronizar agora" roda no serviço e o cartão mostra em até 10 s | `test_sincronizacao::test_sincronizar_agora_grava_pedido` + `test_servico_nucleo::test_atende_pedido_sincronizar`; serviço gira a cada 5 s e o painel relê a cada 2 s |
+| Regra mudada na Correspondência muda só aquele campo no próximo ciclo | `test_correspondencia::test_ajuste_muda_o_proximo_ciclo`; aceitação do motor (preço, `so_inclusao`) |
+| Senha do banco não aparece em texto em `C:\MaxSync` | `test_conexao::test_novo_perfil_salva_sem_senha_em_texto`; `test_empacotado` procura a senha em todos os arquivos da raiz depois do ciclo do serviço congelado |
+| Serviço parado: painel avisa e roda o ciclo | `test_sincronizacao::test_servico_parado_roda_no_painel` |

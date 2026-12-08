@@ -48,6 +48,7 @@ class Nucleo:
         self._abertos: dict[str, _Perfil] = {}
         self._em_voo: dict[str, Future] = {}
         self._vistos: set[str] = set()
+        self._falhas: dict[str, tuple] = {}  # último erro logado por perfil: o mesmo não se repete a cada giro
         self._pool = ThreadPoolExecutor(thread_name_prefix='perfil')
         configurar_log(self.raiz)
 
@@ -73,8 +74,14 @@ class Nucleo:
     def _girar(self, nome: str) -> None:
         try:
             self._girar_perfil(nome)
-        except Exception:
-            log.exception('Perfil "%s": falha no serviço.', nome)
+        except Exception as erro:
+            arquivo = self.perfis / nome / 'perfil.json'
+            chave = (arquivo.stat().st_mtime if arquivo.exists() else None, type(erro), str(erro))
+            if self._falhas.get(nome) != chave:
+                self._falhas[nome] = chave
+                log.exception('Perfil "%s": falha no serviço.', nome)
+        else:
+            self._falhas.pop(nome, None)
 
     def _abrir(self, nome: str) -> _Perfil:
         mtime = (self.perfis / nome / 'perfil.json').stat().st_mtime

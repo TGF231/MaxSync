@@ -92,3 +92,24 @@ def test_testar_conexao_mostra_erro_sem_senha(qtbot, criar_perfil, destino_falso
     aba.senha.setText('certa')
     aba.testar()
     assert aba.mensagem.text() == 'Conexão bem-sucedida (Firebird 5.0).'
+
+
+def test_pasta_de_rede():
+    from pathlib import Path
+
+    from sincronizador.painel.aba_conexao import pasta_de_rede
+    assert pasta_de_rede(Path(r'\\servidor\autosys'))
+    assert not pasta_de_rede(Path(r'C:\Autosys'))
+
+
+def test_origem_em_pasta_de_rede_recusada(qtbot, raiz_maxsync, destino_falso, monkeypatch):
+    from sincronizador.painel import aba_conexao
+    monkeypatch.setattr(aba_conexao, 'pasta_de_rede', lambda pasta: True)
+    (raiz_maxsync / 'dbf').mkdir(exist_ok=True)
+    j, aba = _aba(qtbot)
+    aba.nome.setText('filial')
+    aba.origem.setText(str(raiz_maxsync / 'dbf'))
+    aba.senha.setText('x')
+    aba.executar_acao()
+    assert aba.mensagem.text().startswith('A pasta de origem está na rede')
+    assert not (raiz_maxsync / 'perfis' / 'filial').exists()

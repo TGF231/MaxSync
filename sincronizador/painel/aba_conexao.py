@@ -17,6 +17,15 @@ _ROTULO_SERVICO = {'rodando': 'Serviço rodando', 'parado': 'Serviço parado',
                    'não instalado': 'Serviço não instalado: o painel sincroniza enquanto estiver aberto'}
 
 
+def pasta_de_rede(pasta: Path) -> bool:
+    """Caminho UNC ou unidade mapeada: o serviço roda como SYSTEM e não enxerga pastas de rede."""
+    ancora = pasta.anchor
+    if ancora.startswith('\\\\'):
+        return True
+    import ctypes
+    return bool(ancora) and ctypes.windll.kernel32.GetDriveTypeW(ancora) == 4  # DRIVE_REMOTE
+
+
 def _sem_senha(texto: str, *senhas: str) -> str:
     for s in senhas:
         if s:
@@ -167,6 +176,10 @@ class AbaConexao(Aba):
         origem = Path(self.origem.text().strip())
         if not origem.is_dir():
             return self._avisar(f'Pasta de origem não encontrada: {origem}', 'erro')
+        if pasta_de_rede(origem):
+            return self._avisar('A pasta de origem está na rede. O serviço do MaxSync roda neste servidor como '
+                                'SYSTEM e só lê pastas locais: instale o MaxSync na máquina dos arquivos do Autosys.',
+                                'erro')
         if atual is None and (pasta_perfil(nome, pasta_perfis()) / 'perfil.json').exists():
             return self._avisar(f'O perfil "{nome}" já existe.', 'erro')
         try:

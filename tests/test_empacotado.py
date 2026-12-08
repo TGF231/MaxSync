@@ -31,3 +31,8 @@ def test_servico_empacotado_sincroniza_copia(tmp_path, banco_proprio):
     assert resultados and not [e for e, x in resultados.items() if x.get('erro')], log[-3000:]
     senha = banco_proprio['senha'].encode()
     assert not [f for f in tmp_path.rglob('*') if f.is_file() and senha in f.read_bytes()]
+
+
+def test_painel_pede_elevacao():
+    r"""C:\MaxSync\perfis só abre para Administradores: o painel precisa do token elevado."""
+    assert b'requireAdministrator' in (EXE.parent / 'MaxSync.exe').read_bytes()

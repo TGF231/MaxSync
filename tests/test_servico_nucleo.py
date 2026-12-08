@@ -145,3 +145,17 @@ def test_pedido_iniciado_antes_de_cair_volta(amb):
     e.close()
     nucleo.passo(esperar=True)
     assert _sinc().chamadas == [(False, False)]
+
+
+def test_perfil_quebrado_loga_o_erro_uma_vez(amb):
+    raiz, relogio, perfil, nucleo = amb
+    (raiz / 'perfis' / 'ruim').mkdir(parents=True)
+    arquivo = raiz / 'perfis' / 'ruim' / 'perfil.json'
+    arquivo.write_text('{quebrado', encoding='utf-8')
+    for _ in range(3):
+        nucleo.passo(esperar=True)
+    log = raiz / 'logs' / 'servico.log'
+    assert log.read_text(encoding='utf-8').count('Perfil "ruim": falha') == 1
+    arquivo.write_text('{ainda quebrado', encoding='utf-8')  # outro erro volta a aparecer
+    nucleo.passo(esperar=True)
+    assert log.read_text(encoding='utf-8').count('Perfil "ruim": falha') == 2

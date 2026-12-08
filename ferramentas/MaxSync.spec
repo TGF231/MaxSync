@@ -13,7 +13,9 @@ painel = Analysis([str(PROJETO / 'sincronizador' / 'painel' / '__main__.py')], p
 servico = Analysis([str(PROJETO / 'sincronizador' / 'servico' / '__main__.py')], pathex=[str(PROJETO)],
                    hiddenimports=OCULTOS, excludes=['PySide6'])
 
-exe_painel = EXE(PYZ(painel.pure), painel.scripts, [], exclude_binaries=True, name='MaxSync', console=False)
+# o painel lê C:\MaxSync\perfis, que só Administradores e SYSTEM abrem: roda elevado
+exe_painel = EXE(PYZ(painel.pure), painel.scripts, [], exclude_binaries=True, name='MaxSync', console=False,
+                 uac_admin=True)
 exe_servico = EXE(PYZ(servico.pure), servico.scripts, [], exclude_binaries=True, name='MaxSyncServico',
                   console=True)
 
