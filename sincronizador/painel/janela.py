@@ -66,7 +66,7 @@ class JanelaPrincipal(JanelaMegUI):
             fabrica = fabricas.get(rotulo)
             pagina = fabrica(self) if fabrica else AbaSemPerfil(self, rotulo)
             self.paginas.append(pagina)
-            self.adicionar_aba(rotulo, pagina)
+            self.adicionar_aba(rotulo, pagina, getattr(pagina, 'busca', None))
         self.acao_primaria.clicked.connect(lambda: self.pagina_atual().executar_acao())
         self.recarregar_perfis()
         self.seletor.currentTextChanged.connect(self._trocar_perfil)
