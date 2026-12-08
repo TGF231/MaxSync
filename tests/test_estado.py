@@ -141,3 +141,70 @@ def test_aplicar_em_threads(tmp_path):
     assert len(e.ids('t')) == 80
     assert len(e.historico(limite=1000)) == 80
     e.close()
+
+
+# ---------------------------------------------------------------- pedidos e resultados (MaxSync)
+def test_pedido_vai_e_volta(tmp_path):
+    e = Estado(tmp_path / 'e.sqlite')
+    n = e.pedir('sincronizar')
+    assert [p['tipo'] for p in e.pedidos_abertos()] == ['sincronizar']
+    p = e.proximo_pedido()
+    assert (p['id'], p['tipo']) == (n, 'sincronizar') and p['criado']
+    e.concluir_pedido(n, None)
+    assert e.pedidos_abertos() == [] and e.proximo_pedido() is None
+
+
+def test_pedido_aberto_nao_sai_duas_vezes(tmp_path):
+    e = Estado(tmp_path / 'e.sqlite')
+    e.pedir('simular')
+    outro = Estado(tmp_path / 'e.sqlite')  # o painel e o serviço abrem o mesmo arquivo
+    assert e.proximo_pedido()['tipo'] == 'simular'
+    assert outro.proximo_pedido() is None
+    assert len(outro.pedidos_abertos()) == 1  # iniciado, ainda não concluído
+
+
+def test_pedido_devolvido_sai_de_novo(tmp_path):
+    e = Estado(tmp_path / 'e.sqlite')
+    n = e.pedir('completa')
+    e.proximo_pedido()
+    e.devolver_pedido(n)
+    assert e.proximo_pedido()['id'] == n
+    e.reabrir_pedidos()  # serviço reiniciado com pedido em curso
+    assert e.proximo_pedido()['id'] == n
+
+
+def test_pedido_desconhecido_recusado(tmp_path):
+    import pytest
+    with pytest.raises(ValueError):
+        Estado(tmp_path / 'e.sqlite').pedir('apagar')
+
+
+def test_ultimos_resultados_por_entidade(tmp_path):
+    from sincronizador.motor.ciclo import Resultado
+    e = Estado(tmp_path / 'e.sqlite')
+    e.registrar_resultados('c1', datetime(2026, 12, 7, 10), [Resultado('produtos', lidos=5, inseridos=1),
+                                                             Resultado('marcas', erro='falhou')])
+    e.registrar_resultados('c2', datetime(2026, 12, 7, 10, 5), [Resultado('produtos', lidos=7, avisos=['x'])])
+    r = e.ultimos_resultados()
+    assert r['produtos']['lidos'] == 7 and r['produtos']['avisos'] == ['x'] and r['produtos']['ciclo'] == 'c2'
+    assert r['produtos']['quando'] == datetime(2026, 12, 7, 10, 5)
+    assert r['marcas']['erro'] == 'falhou' and r['marcas']['ciclo'] == 'c1'
+
+
+def test_historico_paginado_no_sql(tmp_path):
+    from sincronizador.motor.estado import Lote
+    e = Estado(tmp_path / 'e.sqlite')
+    lote = Lote('produtos')
+    for i in range(10_000):
+        lote.alteracao('PRODUTO', (i,), 'PRECO' if i % 2 else 'NOME', i, i + 1)
+    e.aplicar(lote)
+    assert e.contar_historico() == 10_000
+    assert e.contar_historico('preco') == 5_000
+    sqls = []
+    e._con().set_trace_callback(sqls.append)
+    pagina = e.historico(limite=50, filtro='preco', deslocamento=50)
+    e._con().set_trace_callback(None)
+    assert len(pagina) == 50 and all(h['campo'] == 'PRECO' for h in pagina)
+    assert pagina[0]['chave'] == (9999 - 100,)
+    assert any('LIMIT' in s and 'OFFSET' in s for s in sqls)
+    assert [h['entidade'] for h in e.historico(limite=1, filtro='produtos')] == ['produtos']
