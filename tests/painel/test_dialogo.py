@@ -48,3 +48,24 @@ def test_abas_nao_usam_caixa_nativa():
     from pathlib import Path
     pasta = Path(__file__).resolve().parents[2] / 'sincronizador' / 'painel'
     assert not [p.name for p in pasta.glob('*.py') if 'QMessageBox' in p.read_text(encoding='utf-8')]
+
+
+def test_dialogo_fundo_transparente_fora_do_cartao(qtbot, qapp):
+    tema.iniciar(qapp)
+    d = DialogoMegUI('Teste'); qtbot.addWidget(d)
+    assert d.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+
+def test_pergunta_perigosa_tem_nao_como_padrao(qtbot, qapp):
+    from sincronizador.painel.megui.dialogo import montar_pergunta
+    tema.iniciar(qapp)
+    d = montar_pergunta(None, 'Religar', 'Continuar?', perigoso=True); qtbot.addWidget(d)
+    padrao = [b.text() for b in d.findChildren(QPushButton) if b.isDefault()]
+    assert padrao == ['Não']
+
+
+def test_aviso_longo_cabe_na_tela(qtbot, qapp):
+    from sincronizador.painel.megui.dialogo import montar_aviso
+    tema.iniciar(qapp)
+    d = montar_aviso(None, 'Avisos', '\n'.join(f'aviso {i}' for i in range(300))); qtbot.addWidget(d)
+    assert d.sizeHint().height() <= qapp.primaryScreen().availableGeometry().height()

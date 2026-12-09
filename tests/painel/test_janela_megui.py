@@ -58,3 +58,14 @@ def test_trocar_aba_nao_mexe_nas_vizinhas(qtbot, qapp):
         atual = [j.abas.tabRect(k).getRect() for k in range(j.abas.count())]
         assert larguras is None or atual == larguras, i
         larguras = atual
+
+
+def test_aba_reserva_margem_da_folha_alem_do_texto_em_negrito(qtbot, qapp):
+    from PySide6.QtGui import QFont, QFontMetrics
+    from sincronizador.painel.megui.janela import FaixaAbas
+    tema.iniciar(qapp)
+    f = FaixaAbas(); qtbot.addWidget(f)
+    f.addTab('Sincronização')
+    negrito = QFont(f.font()); negrito.setWeight(QFont.Weight(tema.PESO_FORTE))
+    texto = QFontMetrics(negrito).horizontalAdvance('Sincronização')
+    assert f.tabSizeHint(0).width() >= texto + 2 * tema.esp(4) + 2 + tema.esp(1)

@@ -82,7 +82,8 @@ class FaixaAbas(QTabBar):
         tam = super().tabSizeHint(indice)
         negrito = QFont(self.font())
         negrito.setWeight(QFont.Weight(tema.PESO_FORTE))
-        largura = QFontMetrics(negrito).horizontalAdvance(self.tabText(indice)) + 2 * tema.esp(4) + 2
+        largura = QFontMetrics(negrito).horizontalAdvance(self.tabText(indice))
+        largura += 2 * tema.esp(4) + 2 + tema.esp(1)     # padding, borda e margin-right da folha
         tam.setWidth(largura)
         return tam
 

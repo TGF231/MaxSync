@@ -68,6 +68,7 @@ class AbaRegras(Aba):
             rotulo.setWordWrap(True)
             largura = LAYOUT['painelContexto']['min']          # coluna de rótulos única; altura cabe o texto
             rotulo.setFixedWidth(largura)
+            rotulo.ensurePolished()                         # mede com a fonte do papel, não a base
             rotulo.setMinimumHeight(rotulo.heightForWidth(largura))
             self.form.addRow(rotulo, campo)
             if desc.get('ajuda'):
