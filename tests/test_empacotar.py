@@ -29,5 +29,5 @@ def test_instalador_abre_painel_por_shellexec():
 def test_versao_unica_no_pacote_painel_e_instalador():
     import sincronizador
     from sincronizador.painel import janela
-    assert sincronizador.__version__ == '0.2.0'
+    assert sincronizador.__version__ == '0.2.1'
     assert janela.versao() == empacotar.versao() == sincronizador.__version__

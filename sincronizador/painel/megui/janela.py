@@ -192,10 +192,8 @@ class AreaConteudo(QWidget):
         margem = LAYOUT["acaoFlutuante"]["margem"]
         self.acao.adjustSize()
         alt = LAYOUT["acaoFlutuante"]["tamanho"]
-        if self.width() < LAYOUT["virada"]["largura"]:            # retrato
-            larg = self.width() - 2 * margem
-        else:
-            larg = max(self.acao.sizeHint().width(), alt * 3)
+        # sempre pílula compacta no canto: na largura toda ela cobria os campos do meio da aba
+        larg = min(max(self.acao.sizeHint().width(), alt * 3), self.width() - 2 * margem)
         self.acao.setGeometry(self.width() - margem - larg,
                               self.height() - margem - alt, larg, alt)
         self.acao.raise_()

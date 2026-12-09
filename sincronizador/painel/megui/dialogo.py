@@ -40,6 +40,7 @@ class DialogoMegUI(QDialog):
         self.setWindowTitle(titulo)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)   # só o cartão arredondado pinta
+        self.setProperty("role", "dialogo")
         self.setMinimumWidth(LAYOUT["painelContexto"]["max"])
         moldura = QFrame(self)
         moldura.setProperty("role", "cartao")
@@ -47,7 +48,7 @@ class DialogoMegUI(QDialog):
         externo.setContentsMargins(0, 0, 0, 0)
         externo.addWidget(moldura)
         lay = QVBoxLayout(moldura)
-        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setContentsMargins(1, 1, 1, 1)                  # a borda do cartão fica à vista em volta da barra
         lay.setSpacing(0)
         self._barra = _Barra(self, titulo)
         self.barra_titulo = self._barra.titulo

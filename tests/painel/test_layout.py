@@ -38,3 +38,22 @@ def test_rotulos_das_regras_nao_cortam(qtbot, criar_perfil):
     assert rotulos
     for r in rotulos:
         assert r.height() >= r.heightForWidth(r.width()), r.text()
+
+
+def test_acao_primaria_compacta_no_canto_mesmo_em_janela_estreita(qtbot, criar_perfil):
+    j = _janela(qtbot, criar_perfil)
+    j.resize(750, 530)
+    qtbot.wait(50)
+    area, acao = j.area, j.acao_primaria
+    margem = LAYOUT['acaoFlutuante']['margem']
+    assert acao.width() < area.width() / 2
+    assert acao.geometry().right() == area.width() - margem - 1
+
+
+def test_combo_abre_lista_abaixo_com_cantos_transparentes(qtbot, criar_perfil):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QComboBox, QStyle
+    j = _janela(qtbot, criar_perfil)
+    combo = j.findChild(QComboBox)
+    assert combo.style().styleHint(QStyle.StyleHint.SH_ComboBox_Popup, None, combo) == 0
+    assert combo.view().window().testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
