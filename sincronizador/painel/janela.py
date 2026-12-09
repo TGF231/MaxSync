@@ -1,6 +1,5 @@
 """Janela do painel: esqueleto MegUI com o seletor de perfil, as cinco abas e o rodapé do último ciclo."""
 from datetime import timedelta
-from importlib.metadata import PackageNotFoundError, version
 
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QComboBox
@@ -18,10 +17,9 @@ ATUALIZAR_MS = 2000
 
 
 def versao() -> str:
-    try:
-        return version('sincronizador')
-    except PackageNotFoundError:
-        return '0.1.0'
+    """Do próprio pacote: no EXE congelado não há metadados de instalação."""
+    from sincronizador import __version__
+    return __version__
 
 
 def textos_rodape(resultados: dict[str, dict], perfil: Perfil) -> tuple[str, str]:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sincronizador"
-version = "0.1.0"
+dynamic = ["version"]
 requires-python = ">=3.15"
 dependencies = ["dbfread", "firebird-driver", "PySide6", "pywin32"]
 
@@ -26,3 +26,6 @@ filterwarnings = [
     # aviso do próprio firebird-driver (collections.abc.ByteString), fora do nosso código
     "ignore:.*ByteString.*:DeprecationWarning:firebird.driver",
 ]
+
+[tool.setuptools.dynamic]
+version = {attr = "sincronizador.__version__"}
