@@ -212,6 +212,6 @@ class AbaSincronizacao(Aba):
         if perguntar(
             self, 'Religar sem recuperar',
             f'O ciclo de {nome} foi interrompido durante a gravação. Religar sem recuperar pode duplicar cadastros '
-            'que já foram gravados no destino. Continuar?'):
+            'que já foram gravados no destino. Continuar?', perigoso=True):
             self.janela.estado().limpar_gravando(nome)
             self.atualizar()
