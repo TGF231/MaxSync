@@ -24,3 +24,10 @@ def test_instalador_abre_painel_por_shellexec():
     iss = (Path(empacotar.__file__).parents[1] / 'instalador' / 'maxsync.iss').read_text(encoding='utf-8-sig')
     linhas = [l for l in iss.splitlines() if l.startswith('Filename: "{app}\MaxSync.exe"')]
     assert linhas and all('shellexec' in l for l in linhas)
+
+
+def test_versao_unica_no_pacote_painel_e_instalador():
+    import sincronizador
+    from sincronizador.painel import janela
+    assert sincronizador.__version__ == '0.2.0'
+    assert janela.versao() == empacotar.versao() == sincronizador.__version__

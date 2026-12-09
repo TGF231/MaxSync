@@ -7,7 +7,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 PROJETO = Path(__file__).resolve().parents[1]
@@ -20,7 +19,8 @@ ISCC_PADRAO = (r'C:\Program Files\Inno Setup 7\ISCC.exe', r'C:\Program Files (x8
 
 
 def versao() -> str:
-    return tomllib.loads((PROJETO / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+    from sincronizador import __version__
+    return __version__
 
 
 def achar_iscc() -> str:
