@@ -26,9 +26,9 @@ Papéis visuais são a propriedade dinâmica `role` (ver `definir_papel`):
 import os
 import re
 
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QEvent, QObject, QPointF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase
-from PySide6.QtWidgets import QGraphicsDropShadowEffect
+from PySide6.QtWidgets import QComboBox, QGraphicsDropShadowEffect
 
 from . import icones
 from .tema_tokens import (CLARO, DENSIDADES, ELEVACAO, ESCALA_TIPO, ESCURO,
@@ -124,6 +124,21 @@ def iniciar(app, escuro=False):
     app.setFont(carregar_fontes())
     definir_escuro(escuro)
     app.setStyleSheet(folha_estilo())
+    if not hasattr(app, "_megui_combos"):
+        app._megui_combos = _PopupCombo(app)
+        app.installEventFilter(app._megui_combos)
+
+
+class _PopupCombo(QObject):
+    """A lista do QComboBox é uma janela própria: sem fundo nem sombra, só o cartão arredondado do QSS pinta."""
+
+    def eventFilter(self, alvo, evento):
+        if evento.type() == QEvent.Type.Polish and isinstance(alvo, QComboBox):
+            janela = alvo.view().window()
+            if not janela.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+                janela.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
+                janela.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        return False
 
 
 def fonte_mono(tamanho="corpo"):
@@ -229,6 +244,7 @@ QWidget {{
     font-family: "{FAMILIA_UI}"; font-size: {corpo}px;
 }}
 QMainWindow, QDialog, QMessageBox {{ background: {p.bg}; }}
+QDialog[role="dialogo"] {{ background: transparent; }}
 QLabel, QCheckBox, QRadioButton {{ background: transparent; }}
 QMessageBox QLabel {{ color: {p.ink}; }}
 
@@ -288,6 +304,9 @@ QFrame[role="cartao"] QLabel, QFrame[role="cartao"] QCheckBox,
 QFrame[role="cartao"] QRadioButton {{ background: transparent; }}
 QFrame[role="cartao"] QWidget[role="linha"] {{ background: transparent; }}
 QFrame[role="cartao"] QAbstractItemView {{ border: none; border-radius: 0; }}
+QFrame[role="cartao"] > QWidget[role="barraTitulo"] {{
+    border-top-left-radius: {raio_cartao - 1}px; border-top-right-radius: {raio_cartao - 1}px;
+}}
 QLabel[role="tituloCartao"] {{ font-weight: {PESO_FORTE}; }}
 QGroupBox {{
     background: {p.surface}; border: 1px solid {p.border}; border-radius: {raio_cartao}px;
@@ -408,7 +427,7 @@ QPlainTextEdit, QTextEdit {{
 QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {p.accent_linha}; }}
 QPlainTextEdit:disabled, QTextEdit:disabled {{ background: transparent; color: {p.ink3}; border-color: {p.border}; }}
 
-QComboBox {{ padding-left: {campo_pad + 2}px; padding-right: {esp(8)}px; }}
+QComboBox {{ padding-left: {campo_pad + 2}px; padding-right: {esp(8)}px; combobox-popup: 0; }}
 QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: center right;
     width: {passo_larg}px; height: {CONTROLE - 2 - 2 * recuo}px; right: {recuo}px;

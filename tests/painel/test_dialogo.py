@@ -69,3 +69,13 @@ def test_aviso_longo_cabe_na_tela(qtbot, qapp):
     tema.iniciar(qapp)
     d = montar_aviso(None, 'Avisos', '\n'.join(f'aviso {i}' for i in range(300))); qtbot.addWidget(d)
     assert d.sizeHint().height() <= qapp.primaryScreen().availableGeometry().height()
+
+
+def test_barra_do_dialogo_respeita_canto_arredondado(qtbot, qapp):
+    tema.iniciar(qapp)
+    for d in (DialogoMegUI('Teste'), DialogoSenha(date(2026, 12, 9))):
+        qtbot.addWidget(d)
+        d.resize(360, 200); d.show(); qtbot.wait(50)
+        imagem = d.grab().toImage()
+        for x in (1, 3, imagem.width() - 2, imagem.width() - 4):
+            assert imagem.pixelColor(x, 1).alpha() < 128, (type(d).__name__, x)
